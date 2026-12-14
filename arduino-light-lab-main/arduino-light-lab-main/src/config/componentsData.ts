@@ -723,9 +723,9 @@ export const COMPONENT_DATA: ComponentConfig[] = [
     category: "actuators",
     description: "13.4 g · 22.8 × 12.2 × 28.5 mm reference size · 3-wire JR lead",
     pins: [
-      { id: "signal", label: "Signal / orange", x: 176, y: 84.8, type: "data", direction: "right" },
-      { id: "vcc", label: "4.8 V supply / red", x: 192, y: 84.8, type: "power", direction: "right", warning: "Use a separately regulated servo supply; do not power the servo from the ESP32 3V3 pin." },
-      { id: "gnd", label: "Ground / brown", x: 208, y: 84.8, type: "ground", direction: "right" },
+      { id: "signal", label: "Signal / orange", x: 195, y: 102, type: "data", direction: "right" },
+      { id: "vcc", label: "4.8 V supply / red", x: 206.25, y: 102, type: "power", direction: "right", warning: "Use a separately regulated servo supply; do not power the servo from the ESP32 3V3 pin." },
+      { id: "gnd", label: "Ground / brown", x: 217.5, y: 102, type: "ground", direction: "right" },
     ],
     width: 240,
     height: 144,

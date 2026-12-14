@@ -150,9 +150,19 @@ function isStm32CubeHalSketch(code: string): boolean {
 
 function normalizePlacedComponents(components: PlacedComponent[]): PlacedComponent[] {
   return components.map((component) => {
+    const componentProfile = COMPONENT_DATA.find((item) => item.id === component.id);
+    if (component.id === "servo-mg90s" && componentProfile) {
+      return {
+        ...component,
+        width: componentProfile.width,
+        height: componentProfile.height,
+        pins: componentProfile.pins,
+      };
+    }
+
     const stm32Profile = getStm32BoardProfile(component.id);
-    const componentProfile = stm32Profile && COMPONENT_DATA.find((item) => item.id === component.id);
-    if (!stm32Profile || !componentProfile) return component;
+    const stm32ComponentProfile = stm32Profile && componentProfile;
+    if (!stm32Profile || !stm32ComponentProfile) return component;
 
     const previousWidth = component.width || componentProfile.width;
     const previousHeight = component.height || componentProfile.height;
@@ -161,9 +171,9 @@ function normalizePlacedComponents(components: PlacedComponent[]): PlacedCompone
       // Keep old projects visually centered while adopting the smaller board and matching pins.
       x: component.x + (previousWidth - componentProfile.width) / 2,
       y: component.y + (previousHeight - componentProfile.height) / 2,
-      width: componentProfile.width,
-      height: componentProfile.height,
-      pins: componentProfile.pins,
+      width: stm32ComponentProfile.width,
+      height: stm32ComponentProfile.height,
+      pins: stm32ComponentProfile.pins,
     };
   });
 }
