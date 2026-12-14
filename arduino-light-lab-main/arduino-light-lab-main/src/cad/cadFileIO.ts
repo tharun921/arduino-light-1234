@@ -8,16 +8,16 @@ export type ImportedCadModel = {
   format: CadFileFormat;
   object: Object3D;
   dimensionsMm: [number, number, number];
+  /** Original CAD source, retained for exact round-tripping to desktop CAD. */
+  sourceFile?: File;
   transform: { x: number; y: number; z: number; rx: number; ry: number; rz: number; scale: number };
 };
 
 export type StepImportProgress = "starting-kernel" | "reading-step" | "building-mesh";
 
-type StepMeshPayload = Pick<import("occt-wasm").Mesh, "positions" | "normals" | "indices"> & {
-  dimensionsMm: [number, number, number];
-};
+type StepGlbPayload = { bytes: ArrayBuffer };
 
-function importStepOffMainThread(buffer: ArrayBuffer, onProgress?: (stage: StepImportProgress) => void): Promise<StepMeshPayload> {
+function importStepOffMainThread(buffer: ArrayBuffer, onProgress?: (stage: StepImportProgress) => void): Promise<StepGlbPayload> {
   return new Promise((resolve, reject) => {
     const worker = new Worker(new URL("./stepImportWorker.ts", import.meta.url), { type: "module" });
     let settled = false;
@@ -27,7 +27,7 @@ function importStepOffMainThread(buffer: ArrayBuffer, onProgress?: (stage: StepI
       worker.terminate();
       callback();
     };
-    worker.onmessage = (event: MessageEvent<{ type: "progress"; stage: StepImportProgress } | { type: "result"; model: StepMeshPayload } | { type: "error"; message: string }>) => {
+    worker.onmessage = (event: MessageEvent<{ type: "progress"; stage: StepImportProgress } | { type: "result"; model: StepGlbPayload } | { type: "error"; message: string }>) => {
       if (event.data.type === "progress") onProgress?.(event.data.stage);
       else if (event.data.type === "result") finish(() => resolve(event.data.model));
       else finish(() => reject(new Error(event.data.message)));
@@ -48,19 +48,77 @@ function componentBounds(THREE: typeof import("three"), object: Object3D) {
   return [size.x, size.y, size.z] as [number, number, number];
 }
 
-function materializeOcctMesh(THREE: typeof import("three"), meshData: Pick<import("occt-wasm").Mesh, "positions" | "normals" | "indices">, modelName: string) {
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute("position", new THREE.BufferAttribute(meshData.positions, 3));
-  if (meshData.normals.length === meshData.positions.length) geometry.setAttribute("normal", new THREE.BufferAttribute(meshData.normals, 3));
-  if (meshData.indices.length) geometry.setIndex(new THREE.BufferAttribute(meshData.indices, 1));
-  if (!geometry.getAttribute("normal")) geometry.computeVertexNormals();
-  geometry.computeBoundingBox();
-  const mesh = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ color: "#8e9ca5", metalness: 0.18, roughness: 0.62, side: THREE.DoubleSide }));
-  mesh.name = modelName;
-  const group = new THREE.Group();
-  group.name = modelName;
-  group.add(mesh);
-  return group;
+async function mergeColoredAssemblyMeshes(THREE: typeof import("three"), source: Object3D, modelName: string) {
+  const { mergeGeometries } = await import("three/examples/jsm/utils/BufferGeometryUtils.js");
+  source.updateMatrixWorld(true);
+  const mergedRoot = new THREE.Group();
+  mergedRoot.name = modelName;
+  const buckets = new Map<string, { material: import("three").Material; geometries: import("three").BufferGeometry[] }>();
+  const multiMaterialMeshes: import("three").Mesh[] = [];
+
+  source.traverse((child) => {
+    const mesh = child as import("three").Mesh;
+    if (!mesh.isMesh || !mesh.geometry) return;
+    const geometry = mesh.geometry.clone().applyMatrix4(mesh.matrixWorld);
+    const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    if (materials.length !== 1) {
+      multiMaterialMeshes.push(new THREE.Mesh(geometry, mesh.material));
+      return;
+    }
+    geometry.clearGroups();
+    const attributes = Object.entries(geometry.attributes)
+      .map(([name, attribute]) => `${name}:${attribute.itemSize}:${attribute.normalized}`)
+      .sort()
+      .join(",");
+    const key = `${materials[0].uuid}|${attributes}|${Boolean(geometry.index)}`;
+    const bucket = buckets.get(key) ?? { material: materials[0], geometries: [] };
+    bucket.geometries.push(geometry);
+    buckets.set(key, bucket);
+  });
+
+  for (const bucket of buckets.values()) {
+    const geometry = bucket.geometries.length === 1
+      ? bucket.geometries[0]
+      : mergeGeometries(bucket.geometries, false);
+    if (!geometry) {
+      bucket.geometries.forEach((partGeometry) => {
+        const mesh = new THREE.Mesh(partGeometry, bucket.material);
+        mesh.name = bucket.material.name || "Colored assembly part";
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        mergedRoot.add(mesh);
+      });
+      continue;
+    }
+    geometry.computeBoundingSphere();
+    const mesh = new THREE.Mesh(geometry, bucket.material);
+    mesh.name = bucket.material.name || "Colored assembly part";
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    mergedRoot.add(mesh);
+  }
+  multiMaterialMeshes.forEach((mesh) => mergedRoot.add(mesh));
+  source.traverse((child) => {
+    const mesh = child as import("three").Mesh;
+    if (mesh.isMesh) mesh.geometry.dispose();
+  });
+  return mergedRoot;
+}
+
+function centerAssemblyOnGround(THREE: typeof import("three"), object: Object3D) {
+  object.updateMatrixWorld(true);
+  const bounds = new THREE.Box3().setFromObject(object);
+  if (bounds.isEmpty()) throw new Error("The STEP assembly did not produce visible geometry.");
+  const size = bounds.getSize(new THREE.Vector3());
+  const center = bounds.getCenter(new THREE.Vector3());
+  // CAD files often use an assembly origin far from the model and may leave
+  // its lowest parts below the workbench floor. Normalize placement around the
+  // assembly center and put its lowest point just above the bench.
+  object.position.x -= center.x;
+  object.position.y -= bounds.min.y - 0.02;
+  object.position.z -= center.z;
+  object.updateMatrixWorld(true);
+  return [size.x * 100, size.y * 100, size.z * 100] as [number, number, number];
 }
 
 /** Loads a real model file into a Three.js object without converting its source geometry to a placeholder. */
@@ -74,10 +132,16 @@ export async function importPhysicalModel(file: File, onStepProgress?: (stage: S
 
   if (extension === "step" || extension === "stp") {
     const result = await importStepOffMainThread(await file.arrayBuffer(), onStepProgress);
-    dimensionsMm = result.dimensionsMm;
-    object = materializeOcctMesh(THREE, result, file.name);
-    // OCCT STEP coordinates are millimeters; the existing workbench is in decimeters.
+    const { GLTFLoader } = await import("three/examples/jsm/loaders/GLTFLoader.js");
+    const gltf = await new Promise<import("three/examples/jsm/loaders/GLTFLoader.js").GLTF>((resolve, reject) => {
+      new GLTFLoader().parse(result.bytes, "", resolve, reject);
+    });
+    object = await mergeColoredAssemblyMeshes(THREE, gltf.scene, file.name);
+    // The XCAF exporter is explicitly asked for millimeters. Three.js keeps
+    // those numeric coordinates, while this workbench uses 100 mm per unit.
+    // Convert mm to workbench units instead of treating them as glTF meters.
     object.scale.setScalar(0.01);
+    dimensionsMm = centerAssemblyOnGround(THREE, object);
     format = "STEP";
   } else if (extension === "stl") {
     const { STLLoader } = await import("three/examples/jsm/loaders/STLLoader.js");

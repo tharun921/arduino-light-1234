@@ -98,6 +98,17 @@ function downloadTextFile(filename: string, content: string, contentType: string
   URL.revokeObjectURL(url);
 }
 
+function downloadSourceFile(file: File) {
+  const url = URL.createObjectURL(file);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = file.name;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 function modelObjectName(model: RobotModel) {
   if (model === "Robot dog") return "Robot dog chassis";
   if (model === "2-wheel car") return "Two-wheel differential drive robot";
@@ -634,9 +645,11 @@ function ThreeWorkbench({ model, parts, running, gait, importedModels, onSelect,
   const motionRef = useRef<MotionTarget[]>([]);
   const dogJointsRef = useRef<DogJointSet[]>([]);
   const importedObjectsRef = useRef(new Map<string, import("three").Object3D>());
+  const importedModelsRef = useRef(importedModels);
   const runningRef = useRef(running);
   const gaitRef = useRef(gait);
   const explodedRef = useRef(exploded);
+  const transparentRef = useRef(transparent);
   const importedSignature = importedModels.map((item) => `${item.id}:${item.object.uuid}`).join("|");
   const [rendererReady, setRendererReady] = useState(false);
   const [rendererError, setRendererError] = useState<string | null>(null);
@@ -644,7 +657,9 @@ function ThreeWorkbench({ model, parts, running, gait, importedModels, onSelect,
   useEffect(() => { runningRef.current = running; }, [running]);
   useEffect(() => { gaitRef.current = gait; }, [gait]);
   useEffect(() => { explodedRef.current = exploded; }, [exploded]);
+  useEffect(() => { transparentRef.current = transparent; }, [transparent]);
   useEffect(() => {
+    importedModelsRef.current = importedModels;
     importedModels.forEach((item) => {
       const object = importedObjectsRef.current.get(item.id);
       if (!object) return;
@@ -726,15 +741,21 @@ function ThreeWorkbench({ model, parts, running, gait, importedModels, onSelect,
       scene.add(root);
       motionRef.current = [];
       dogJointsRef.current = [];
-      if (model === "Robot dog") makeRobotDog(THREE, root, motionRef.current, dogJointsRef.current);
-      else if (model === "2-wheel car") makeTwoWheelCar(THREE, root, motionRef.current);
-      else if (model === "4-wheel rover") makeRover(THREE, root, motionRef.current);
-      else if (model === "Mars rover") makeMarsRover(THREE, root, motionRef.current);
-      else if (model === "Humanoid robot") makeHumanoid(THREE, root, motionRef.current);
-      else makeRobotArm(THREE, root, motionRef.current);
+      const sceneModels = importedModelsRef.current;
+      const hasFullRobotStep = sceneModels.some((item) => item.format === "STEP"
+        && Math.max(...item.dimensionsMm) >= 180
+        && /robot|dog|quadruped|rover/i.test(item.name));
+      if (!hasFullRobotStep) {
+        if (model === "Robot dog") makeRobotDog(THREE, root, motionRef.current, dogJointsRef.current);
+        else if (model === "2-wheel car") makeTwoWheelCar(THREE, root, motionRef.current);
+        else if (model === "4-wheel rover") makeRover(THREE, root, motionRef.current);
+        else if (model === "Mars rover") makeMarsRover(THREE, root, motionRef.current);
+        else if (model === "Humanoid robot") makeHumanoid(THREE, root, motionRef.current);
+        else makeRobotArm(THREE, root, motionRef.current);
+      }
       parts.forEach((part, index) => makeAccessory(THREE, root!, part, index));
       const importedObjects = new Map<string, import("three").Object3D>();
-      importedModels.forEach((item) => {
+      sceneModels.forEach((item) => {
         const placement = new THREE.Group();
         placement.name = item.name;
         placement.userData.selectable = true;
@@ -748,7 +769,7 @@ function ThreeWorkbench({ model, parts, running, gait, importedModels, onSelect,
         importedObjects.set(item.id, placement);
       });
       importedObjectsRef.current = importedObjects;
-      applyAssemblyView(root, exploded, transparent);
+      applyAssemblyView(root, explodedRef.current, transparentRef.current);
 
       const resize = () => {
         if (!renderer || !camera || !host) return;
@@ -1023,6 +1044,9 @@ export function RobotDesignWorkspace({ onOpenCircuit }: { onOpenCircuit: () => v
   }), [parts, project.parts, project.partTransforms]);
   const visibleParts = parts.filter((part) => (category === "all" || part.category === category) && `${part.name} ${part.category} ${part.description}`.toLowerCase().includes(query.toLowerCase()));
   const selectedImportedModel = importedModels.find((item) => item.id === selectedImportedModelId);
+  const hasFullRobotStep = importedModels.some((item) => item.format === "STEP"
+    && Math.max(...item.dimensionsMm) >= 180
+    && /robot|dog|quadruped|rover/i.test(item.name));
   const selectedPlacedPart = sceneParts.find((part) => part.instanceId === selectedPlacedPartId);
   const selectedPlacedPartIndex = selectedPlacedPart ? sceneParts.findIndex((part) => part.instanceId === selectedPlacedPartId) : -1;
   const selectedPlacedTransform = selectedPlacedPart?.transform ?? (selectedPlacedPartIndex >= 0 ? defaultPartTransform(selectedPlacedPartIndex) : undefined);
@@ -1093,6 +1117,7 @@ export function RobotDesignWorkspace({ onOpenCircuit }: { onOpenCircuit: () => v
       });
       const imported: ImportedCadModel = {
         ...result,
+        sourceFile: isStepModel ? file : undefined,
         transform: { x: 1.5 + importedModels.length * 0.6, y: 0, z: -0.5, rx: 0, ry: 0, rz: 0, scale: 1 },
       };
       setImportedModels((current) => [...current, imported]);
@@ -1263,6 +1288,10 @@ export function RobotDesignWorkspace({ onOpenCircuit }: { onOpenCircuit: () => v
               {selectedImportedModel ? <div className="mt-5 rounded-xl border border-teal-200 bg-teal-50/50 p-3">
                 <div className="flex items-start justify-between gap-2"><div className="min-w-0"><div className="flex items-center gap-2 text-xs font-semibold text-teal-900"><Settings2 className="h-4 w-4" />Imported 3D model</div><p className="mt-1 truncate text-sm font-semibold text-slate-900">{selectedImportedModel.name}</p></div><span className="rounded bg-white px-2 py-1 text-[10px] font-bold text-teal-800">{selectedImportedModel.format}</span></div>
                 <p className="mt-2 text-xs text-slate-600">Source size: {selectedImportedModel.dimensionsMm.map((value) => value.toFixed(1)).join(" × ")} mm</p>
+                {selectedImportedModel.sourceFile && <>
+                  <button onClick={() => downloadSourceFile(selectedImportedModel.sourceFile!)} className="mt-3 flex h-9 w-full items-center justify-center gap-2 rounded-lg border border-teal-200 bg-white text-xs font-semibold text-teal-800 hover:bg-teal-50"><Download className="h-3.5 w-3.5" />Download original STEP for Fusion</button>
+                  <p className="mt-2 text-[10px] leading-4 text-slate-500">Keeps the source CAD assembly and faces. “Export assembly as STEP” converts the current displayed mesh to faceted STEP.</p>
+                </>}
                 <div className="mt-3 grid grid-cols-3 gap-2">
                   <TransformNumberField label="X position" value={selectedImportedModel.transform.x * 10} step={0.5} unit="cm" onChange={(value) => updateImportedTransform(selectedImportedModel.id, { x: value / 10 })} />
                   <TransformNumberField label="Y position" value={selectedImportedModel.transform.y * 10} step={0.5} unit="cm" onChange={(value) => updateImportedTransform(selectedImportedModel.id, { y: value / 10 })} />
@@ -1328,6 +1357,7 @@ export function RobotDesignWorkspace({ onOpenCircuit }: { onOpenCircuit: () => v
             <div className="h-[calc(100%-65px)] overflow-x-hidden overflow-y-auto px-4 pb-6">
               <div className="rounded-2xl border border-teal-100 bg-gradient-to-br from-teal-50 via-white to-cyan-50 p-4">
                 <div className="flex items-start justify-between gap-3"><div><p className="text-sm font-semibold text-slate-900">Robot dog gait preview</p><p className="mt-1 text-xs leading-5 text-slate-600">Change the stride, foot lift and pace; the 3D leg joints and estimated servo angles update together.</p></div><button onClick={() => setRunning((value) => !value)} className={`grid h-10 w-10 shrink-0 place-items-center rounded-xl text-white shadow-sm ${running ? "bg-slate-800" : "bg-orange-500"}`} title={running ? "Pause gait" : "Start gait"}>{running ? <Pause className="h-4 w-4 fill-current" /> : <Play className="h-4 w-4 fill-current" />}</button></div>
+                {hasFullRobotStep && <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-900">Your imported STEP is shown as the main robot. It contains fixed CAD parts, but no ROS/URDF joint axes, so this gait preview cannot articulate the imported legs yet. Define the 12 joint-to-part mappings before treating these angles as physical motion.</p>}
                 <label className="mt-4 block text-xs font-semibold text-slate-700">Gait pattern<select value={gait.pattern} onChange={(event) => updateGait({ pattern: event.target.value as DogGaitSettings["pattern"] })} className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-800 outline-none focus:border-teal-400"><option value="Trot">Trot · diagonal pairs</option><option value="Walk">Walk · four-phase sequence</option></select></label>
               </div>
 
