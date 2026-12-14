@@ -11,10 +11,33 @@ export type ImportedCadModel = {
   transform: { x: number; y: number; z: number; rx: number; ry: number; rz: number; scale: number };
 };
 
-let kernelPromise: Promise<import("occt-wasm").OcctKernel> | undefined;
-async function getCadKernel() {
-  kernelPromise ??= import("occt-wasm").then(({ OcctKernel }) => OcctKernel.init({ wasm: occtWasmUrl }));
-  return kernelPromise;
+export type StepImportProgress = "starting-kernel" | "reading-step" | "building-mesh";
+
+type StepMeshPayload = Pick<import("occt-wasm").Mesh, "positions" | "normals" | "indices"> & {
+  dimensionsMm: [number, number, number];
+};
+
+function importStepOffMainThread(buffer: ArrayBuffer, onProgress?: (stage: StepImportProgress) => void): Promise<StepMeshPayload> {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(new URL("./stepImportWorker.ts", import.meta.url), { type: "module" });
+    let settled = false;
+    const finish = (callback: () => void) => {
+      if (settled) return;
+      settled = true;
+      worker.terminate();
+      callback();
+    };
+    worker.onmessage = (event: MessageEvent<{ type: "progress"; stage: StepImportProgress } | { type: "result"; model: StepMeshPayload } | { type: "error"; message: string }>) => {
+      if (event.data.type === "progress") onProgress?.(event.data.stage);
+      else if (event.data.type === "result") finish(() => resolve(event.data.model));
+      else finish(() => reject(new Error(event.data.message)));
+    };
+    worker.onerror = (event) => {
+      finish(() => reject(new Error(event.message || "The CAD worker failed while importing the STEP assembly.")));
+    };
+    worker.onmessageerror = () => finish(() => reject(new Error("The browser could not transfer the STEP mesh from the CAD worker.")));
+    worker.postMessage(buffer, [buffer]);
+  });
 }
 
 function componentBounds(THREE: typeof import("three"), object: Object3D) {
@@ -25,7 +48,7 @@ function componentBounds(THREE: typeof import("three"), object: Object3D) {
   return [size.x, size.y, size.z] as [number, number, number];
 }
 
-function materializeOcctMesh(THREE: typeof import("three"), meshData: import("occt-wasm").Mesh, modelName: string) {
+function materializeOcctMesh(THREE: typeof import("three"), meshData: Pick<import("occt-wasm").Mesh, "positions" | "normals" | "indices">, modelName: string) {
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute("position", new THREE.BufferAttribute(meshData.positions, 3));
   if (meshData.normals.length === meshData.positions.length) geometry.setAttribute("normal", new THREE.BufferAttribute(meshData.normals, 3));
@@ -41,7 +64,7 @@ function materializeOcctMesh(THREE: typeof import("three"), meshData: import("oc
 }
 
 /** Loads a real model file into a Three.js object without converting its source geometry to a placeholder. */
-export async function importPhysicalModel(file: File): Promise<Omit<ImportedCadModel, "transform">> {
+export async function importPhysicalModel(file: File, onStepProgress?: (stage: StepImportProgress) => void): Promise<Omit<ImportedCadModel, "transform">> {
   const THREE = await import("three");
   const extension = file.name.split(".").pop()?.toLowerCase();
   const id = crypto.randomUUID();
@@ -50,19 +73,12 @@ export async function importPhysicalModel(file: File): Promise<Omit<ImportedCadM
   let dimensionsMm: [number, number, number];
 
   if (extension === "step" || extension === "stp") {
-    const kernel = await getCadKernel();
-    const shape = kernel.importStep(await file.arrayBuffer());
-    try {
-      const bounds = kernel.getBoundingBox(shape);
-      dimensionsMm = [bounds.xmax - bounds.xmin, bounds.ymax - bounds.ymin, bounds.zmax - bounds.zmin];
-      const mesh = kernel.meshShape(shape, { linearDeflection: 0.15, angularDeflection: 0.35 });
-      object = materializeOcctMesh(THREE, mesh, file.name);
-      // OCCT STEP coordinates are millimeters; the existing workbench is in decimeters.
-      object.scale.setScalar(0.01);
-      format = "STEP";
-    } finally {
-      kernel.release(shape);
-    }
+    const result = await importStepOffMainThread(await file.arrayBuffer(), onStepProgress);
+    dimensionsMm = result.dimensionsMm;
+    object = materializeOcctMesh(THREE, result, file.name);
+    // OCCT STEP coordinates are millimeters; the existing workbench is in decimeters.
+    object.scale.setScalar(0.01);
+    format = "STEP";
   } else if (extension === "stl") {
     const { STLLoader } = await import("three/examples/jsm/loaders/STLLoader.js");
     const geometry = new STLLoader().parse(await file.arrayBuffer());

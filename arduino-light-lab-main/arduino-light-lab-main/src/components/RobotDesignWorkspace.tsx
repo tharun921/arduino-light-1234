@@ -1079,8 +1079,18 @@ export function RobotDesignWorkspace({ onOpenCircuit }: { onOpenCircuit: () => v
       toast.error("Import files up to 100 MB at a time.");
       return;
     }
+    const isStepModel = /\.(step|stp)$/i.test(file.name);
+    const importToastId = "robot-cad-import";
+    if (isStepModel) toast.loading("Preparing the CAD engine…", { id: importToastId });
     try {
-      const result = await importPhysicalModel(file);
+      const result = await importPhysicalModel(file, (stage) => {
+        const progress = stage === "starting-kernel"
+          ? "Starting CAD engine in background…"
+          : stage === "reading-step"
+            ? "Reading STEP assembly…"
+            : "Building 3D assembly mesh…";
+        toast.loading(progress, { id: importToastId });
+      });
       const imported: ImportedCadModel = {
         ...result,
         transform: { x: 1.5 + importedModels.length * 0.6, y: 0, z: -0.5, rx: 0, ry: 0, rz: 0, scale: 1 },
@@ -1091,9 +1101,9 @@ export function RobotDesignWorkspace({ onOpenCircuit }: { onOpenCircuit: () => v
       setSelectedObject(imported.name);
       setTab("Design");
       setSaved(false);
-      toast.success(`${imported.format} loaded · ${imported.dimensionsMm.map((value) => value.toFixed(1)).join(" × ")} mm`);
+      toast.success(`${imported.format} loaded · ${imported.dimensionsMm.map((value) => value.toFixed(1)).join(" × ")} mm`, isStepModel ? { id: importToastId } : undefined);
     } catch (error) {
-      toast.error(error instanceof Error ? `Could not import model: ${error.message}` : "Could not import this model file.");
+      toast.error(error instanceof Error ? `Could not import model: ${error.message}` : "Could not import this model file.", isStepModel ? { id: importToastId } : undefined);
     }
   };
   const removeImportedModel = (id: string) => {
