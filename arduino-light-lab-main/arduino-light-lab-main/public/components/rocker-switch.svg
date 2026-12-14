@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 170" role="img" aria-labelledby="title desc">
+  <title id="title">Panel rocker switch reference SVG</title>
+  <desc id="desc">Compact latching panel rocker switch with molded bezel, red actuator, on/off marks and two insulated electrical terminals. Pin arrangement and ratings vary by switch part number.</desc>
+  <defs><linearGradient id="rocker" x2="0" y2="1"><stop stop-color="#e66558"/><stop offset=".55" stop-color="#ca3e35"/><stop offset="1" stop-color="#872923"/></linearGradient><filter id="shadow" x="-.2" y="-.2" width="1.4" height="1.5"><feDropShadow dx="0" dy="5" stdDeviation="5" flood-color="#29363a" flood-opacity=".2"/></filter></defs>
+  <rect width="180" height="170" rx="12" fill="#f8fafb"/>
+  <g filter="url(#shadow)">
+    <path d="M42 31q0-9 10-9h76q10 0 10 9v76h-96z" fill="#292f33" stroke="#171e22" stroke-width="4"/>
+    <path d="M50 36q0-6 7-6h66q7 0 7 6v60q0 6-7 6H57q-7 0-7-6z" fill="#11181c" stroke="#748084" stroke-width="3"/>
+    <path d="m56 40 68-1v47q-4 14-34 14T56 86z" fill="url(#rocker)" stroke="#f08d7e" stroke-width="2"/>
+    <path d="M64 48h53" stroke="#f4a69a" stroke-width="3" opacity=".7"/>
+    <text x="90" y="70" text-anchor="middle" fill="#ffe3dc" font-family="Arial,sans-serif" font-size="18" font-weight="700">I</text><text x="90" y="91" text-anchor="middle" fill="#f0d6d0" font-family="Arial,sans-serif" font-size="12" font-weight="700">ON</text>
+    <path d="M63 106v28h14v-21m26 0v21h14v-28" fill="#aeb9b9" stroke="#6e797a" stroke-width="3"/>
+    <path d="M69 131h3m34 0h3" stroke="#d8be78" stroke-width="3"/>
+  </g>
+  <text x="69" y="158" text-anchor="middle" fill="#56686f" font-family="Arial,sans-serif" font-size="10" font-weight="700">IN</text><text x="111" y="158" text-anchor="middle" fill="#56686f" font-family="Arial,sans-serif" font-size="10" font-weight="700">OUT</text>
+</svg>

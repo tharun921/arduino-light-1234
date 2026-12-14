@@ -164,89 +164,184 @@ function makeRobotDog(THREE: typeof import("three"), root: import("three").Group
   const frame = new THREE.Group();
   frame.name = "Robot dog chassis";
   root.add(frame);
-  addBox(THREE, frame, "Aluminium lower chassis", [2.05, 0.18, 1.08], [0, 1.14, 0], "#8097a3");
-  addBox(THREE, frame, "Teal electronics shell", [2.16, 0.58, 1.12], [0, 1.48, 0], "#0e7180");
-  addBox(THREE, frame, "Top cover", [1.58, 0.12, 0.87], [-0.08, 1.83, 0], "#dce9e8");
-  addBox(THREE, frame, "Battery pack", [0.66, 0.2, 0.45], [-0.45, 2.0, 0], "#273a48");
-  addBox(THREE, frame, "Servo controller", [0.55, 0.075, 0.36], [0.47, 1.96, 0], "#186e53");
-  addBox(THREE, frame, "Controller connector", [0.24, 0.08, 0.17], [0.49, 2.04, 0], "#e7a34b");
-  for (let i = 0; i < 6; i++) addBox(THREE, frame, `Controller header ${i + 1}`, [0.035, 0.045, 0.035], [0.27 + i * 0.075, 2.02, 0.16], "#dce3d5");
+  const spec = (id: string) => getPhysicalPartSpec({ id, name: id, category: "modules", description: id })!;
+  const placeModule = (id: string, name: string, position: [number, number, number], rotation?: [number, number, number]) => {
+    const model = createPhysicalPartModel(THREE, spec(id));
+    model.name = name;
+    model.position.set(...position);
+    if (rotation) model.rotation.set(...rotation);
+    frame.add(model);
+    return model;
+  };
+  const aluminum = new THREE.MeshStandardMaterial({ color: "#aab5b9", metalness: 0.78, roughness: 0.31 });
+  const darkAluminum = new THREE.MeshStandardMaterial({ color: "#48565b", metalness: 0.7, roughness: 0.36 });
+  const nylon = new THREE.MeshStandardMaterial({ color: "#252d32", roughness: 0.58 });
+  const addFastener = (name: string, x: number, y: number, z: number) => {
+    const bolt = new THREE.Mesh(new THREE.CylinderGeometry(0.023, 0.023, 0.018, 12), aluminum);
+    bolt.name = name;
+    bolt.position.set(x, y, z);
+    bolt.castShadow = true;
+    frame.add(bolt);
+    const slot = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.002, 0.003), darkAluminum);
+    slot.name = `${name} drive slot`;
+    slot.position.set(x, y + 0.01, z);
+    frame.add(slot);
+  };
+  const addRail = (name: string, size: [number, number, number], position: [number, number, number]) => {
+    const rail = new THREE.Mesh(new THREE.BoxGeometry(...size), aluminum);
+    rail.name = name;
+    rail.position.set(...position);
+    rail.castShadow = true;
+    rail.receiveShadow = true;
+    frame.add(rail);
+    return rail;
+  };
 
-  // Front head and paired range sensors.
-  addBox(THREE, frame, "Sensor head", [0.55, 0.42, 0.72], [1.31, 1.55, 0], "#203744");
-  addBox(THREE, frame, "Front sensor bezel", [0.075, 0.25, 0.55], [1.6, 1.57, 0], "#13a4ad");
-  for (const z of [-0.18, 0.18]) {
-    const eye = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.095, 0.05, 24), new THREE.MeshStandardMaterial({ color: "#b5dbe0", metalness: 0.72, roughness: 0.18 }));
-    eye.name = "Ultrasonic distance sensor";
+  // A compact plate-and-standoff chassis: the electronics are exposed for assembly and service.
+  addBox(THREE, frame, "6061 aluminium lower chassis plate", [1.98, 0.075, 1.08], [0, 1.46, 0], "#738188");
+  addBox(THREE, frame, "6061 aluminium electronics deck", [1.88, 0.045, 0.96], [-0.02, 1.72, 0], "#c0c8c9");
+  for (const x of [-0.82, 0.78]) for (const z of [-0.39, 0.39]) {
+    addCylinder(THREE, frame, "M3 aluminium electronics standoff", 0.026, 0.20, [x, 1.60, z], "#95a1a4", 12);
+    addFastener("M3 deck screw", x, 1.756, z);
+    const spacer = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.035, 16), nylon);
+    spacer.name = "Nylon PCB spacer";
+    spacer.position.set(x, 1.77, z);
+    frame.add(spacer);
+  }
+  // Board outlines and mounting holes follow the reference dimensions in the parts library.
+  placeModule("esp32-devkit-v1", "ESP32 DevKit V1 · control board", [-0.58, 1.80, 0.01]);
+  placeModule("pca9685-16ch", "PCA9685 16-channel servo controller", [0.43, 1.80, 0]);
+  placeModule("battery-pack-2s", "2S protected battery pack", [0.10, 1.96, -0.32], [0, 0, Math.PI / 2]);
+  placeModule("converter-lm2596", "LM2596 servo-rail regulator reference · verify current rating", [-0.15, 1.80, 0.34]);
+  placeModule("converter-mp1584", "MP1584 controller-rail regulator reference", [0.68, 1.80, 0.32]);
+  placeModule("fuse-holder-inline", "Inline blade fuse holder", [0.78, 1.80, 0.05]);
+  placeModule("rocker-switch", "Main battery switch", [0.74, 1.80, -0.27]);
+  const mountBoard = (centerX: number, centerZ: number, holeX: number, holeZ: number) => {
+    for (const hx of [-holeX, holeX]) for (const hz of [-holeZ, holeZ]) {
+      const x = centerX + hx, z = centerZ + hz;
+      const stand = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.052, 12), new THREE.MeshStandardMaterial({ color: "#424d51", metalness: 0.64, roughness: 0.34 }));
+      stand.name = "M2.5 board mounting standoff";
+      stand.position.set(x, 1.773, z);
+      frame.add(stand);
+      addFastener("M2.5 board mounting screw", x, 1.818, z);
+    }
+  };
+  mountBoard(-0.58, 0.01, 0.112, 0.24);
+  mountBoard(0.43, 0, 0.095, 0.28);
+  // Two reusable straps retain the pack without covering its leads or cell pouch.
+  for (const x of [-0.12, 0.28]) {
+    const strap = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.018, 0.24), new THREE.MeshStandardMaterial({ color: "#222b30", roughness: 0.9 }));
+    strap.name = "Battery hook-and-loop retention strap";
+    strap.position.set(x, 1.94, -0.32);
+    frame.add(strap);
+  }
+  addBox(THREE, frame, "Perforated electronics guard rail left", [0.04, 0.11, 0.82], [-0.93, 1.83, 0], "#637279");
+  addBox(THREE, frame, "Perforated electronics guard rail right", [0.04, 0.11, 0.82], [0.91, 1.83, 0], "#637279");
+  for (const x of [-0.92, 0.90]) for (let i = 0; i < 6; i++) {
+    const slot = new THREE.Mesh(new THREE.BoxGeometry(0.003, 0.018, 0.045), darkAluminum);
+    slot.name = "Chassis rail lightening slot";
+    slot.position.set(x, 1.84, -0.27 + i * 0.108);
+    frame.add(slot);
+  }
+  // Low front sensor bracket with actual round transducer cans instead of decorative eyes.
+  const sensorBracket = addBox(THREE, frame, "Front sensor aluminium mounting bracket", [0.045, 0.25, 0.48], [0.94, 1.62, 0], "#879499");
+  sensorBracket.rotation.z = -0.13;
+  for (const z of [-0.13, 0.13]) {
+    const eye = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.075, 0.035, 24), new THREE.MeshStandardMaterial({ color: "#bdc7c9", metalness: 0.76, roughness: 0.23 }));
+    eye.name = "Ultrasonic transducer, metal can";
     eye.rotation.z = Math.PI / 2;
-    eye.position.set(1.65, 1.58, z);
+    eye.position.set(0.986, 1.66, z);
     frame.add(eye);
+    const face = new THREE.Mesh(new THREE.CircleGeometry(0.056, 24), new THREE.MeshStandardMaterial({ color: "#dce5e5", metalness: 0.36, roughness: 0.2 }));
+    face.name = "Ultrasonic transducer ceramic face";
+    face.rotation.y = Math.PI / 2;
+    face.position.set(1.006, 1.66, z);
+    frame.add(face);
   }
-  addBox(THREE, frame, "Status light", [0.14, 0.055, 0.1], [0.9, 1.86, 0.28], "#ff9f58");
 
-  // Four articulated legs with visible servo housings and metal linkages.
-  const legMotors: import("three").Group[] = [];
+  // Each animated joint is a mounted micro servo, horn, bracket, linkage and rubber foot.
+  const servoSpec = spec("servo-mg90s");
   let legIndex = 0;
-  for (const x of [-0.7, 0.7]) {
-    for (const z of [-0.42, 0.42]) {
-      const leg = new THREE.Group();
-      const isFront = x > 0;
-      const isRight = z > 0;
-      const legName = `${isFront ? "Front" : "Rear"} ${isRight ? "right" : "left"}`;
-      leg.name = `${legName} servo leg`;
-      const upperLength = DOG_LINK_LENGTH_CM.upper / 10;
-      const lowerLength = DOG_LINK_LENGTH_CM.lower / 10;
-      leg.position.set(x, upperLength + lowerLength + 0.27, z);
-      frame.add(leg);
-      addBox(THREE, leg, "Shoulder servo casing", [0.38, 0.27, 0.34], [0, 0, 0], "#ed8a4b");
-      addBox(THREE, leg, "Servo end cap", [0.09, 0.22, 0.36], [x > 0 ? 0.2 : -0.2, 0, 0], "#f4c095");
-      const hip = new THREE.Group();
-      hip.position.set(0, -0.12, 0);
-      leg.add(hip);
-      addBox(THREE, hip, "Hip servo casing", [0.29, 0.2, 0.29], [0, -0.02, 0], "#17a1a5");
-      addRod(THREE, hip, "Upper aluminium leg", [0, -0.06, 0], [0, -upperLength, z > 0 ? 0.09 : -0.09], 0.095, "#b5c3ca");
-      const knee = new THREE.Group();
-      knee.position.set(0, -upperLength, z > 0 ? 0.09 : -0.09);
-      hip.add(knee);
-      addBox(THREE, knee, "Knee servo", [0.22, 0.22, 0.22], [0, 0, 0], "#ffac61");
-      addRod(THREE, knee, "Lower aluminium leg", [0, -0.09, 0], [0, -lowerLength, 0], 0.078, "#758b98");
-      const foot = new THREE.Mesh(new THREE.SphereGeometry(0.125, 20, 14), new THREE.MeshStandardMaterial({ color: "#273b48", roughness: 0.52 }));
-      foot.name = "Rubber foot";
-      foot.scale.set(1.18, 0.68, 1.08);
-      foot.position.set(0, -lowerLength - 0.02, 0);
-      knee.add(foot);
-      legMotors.push(leg);
-      dogJoints.push({ name: legName, abduction: leg, hip, knee, isFront, isRight });
-      legIndex++;
-    }
-  }
-  // A short, intentionally tidy harness communicates the servo wiring layout.
-  const wireColors = [0xe94d4d, 0x202b33, 0xe2ad3c];
-  legMotors.forEach((leg, index) => {
-    const z = index % 2 ? 0.36 : -0.36;
-    const x = index < 2 ? -0.65 : 0.65;
-    for (let conductor = 0; conductor < 3; conductor++) {
-      const offset = (conductor - 1) * 0.055;
-      const channelZ = offset;
-      const leadZ = z + offset;
-      addWire(THREE, frame, [
-        [0.28 + conductor * 0.09, 2.06, channelZ],
-        [0.18 + conductor * 0.08, 2.1, leadZ * 0.5],
-        [x + offset, 1.96, leadZ],
-        [x + offset, 1.52, leadZ],
-      ], wireColors[conductor]);
-    }
-    void leg;
-  });
+  for (const x of [-0.68, 0.68]) for (const z of [-0.43, 0.43]) {
+    const leg = new THREE.Group();
+    const isFront = x > 0;
+    const isRight = z > 0;
+    const legName = `${isFront ? "Front" : "Rear"} ${isRight ? "right" : "left"}`;
+    leg.name = `${legName} 3-axis leg assembly`;
+    const upperLength = DOG_LINK_LENGTH_CM.upper / 10;
+    const lowerLength = DOG_LINK_LENGTH_CM.lower / 10;
+    leg.position.set(x, 1.30, z);
+    frame.add(leg);
 
-  const tail = new THREE.Group();
-  tail.name = "Servo tail";
-  tail.position.set(-1.04, 1.55, 0);
-  frame.add(tail);
-  addBox(THREE, tail, "Tail servo casing", [0.28, 0.2, 0.28], [0, 0, 0], "#ed8a4b");
-  addRod(THREE, tail, "Tail linkage", [0, 0, 0], [-0.46, 0.24, 0], 0.07, "#738a95");
-  addRod(THREE, tail, "Tail tip", [-0.42, 0.22, 0], [-0.72, 0.41, 0], 0.06, "#14a0a6");
-  motion.push({ object: tail, phase: 0, amount: 0.55 });
+    const coxaBracket = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.09, 0.13), aluminum);
+    coxaBracket.name = `${legName} shoulder servo angle bracket`;
+    coxaBracket.position.set(0, -0.02, 0);
+    leg.add(coxaBracket);
+    const abductionServo = createPhysicalPartModel(THREE, servoSpec);
+    abductionServo.name = `${legName} abduction MG90S servo`;
+    abductionServo.rotation.z = Math.PI / 2;
+    abductionServo.position.set(0, -0.10, 0);
+    leg.add(abductionServo);
+    for (const side of [-1, 1]) addRod(THREE, leg, `${legName} shoulder M2.5 mounting screw`, [0, -0.09, side * 0.075], [0, -0.13, side * 0.075], 0.009, "#c2c9c8");
+
+    const hip = new THREE.Group();
+    hip.name = `${legName} hip pitch joint`;
+    hip.position.set(0, -0.16, 0);
+    leg.add(hip);
+    const hipServo = createPhysicalPartModel(THREE, servoSpec);
+    hipServo.name = `${legName} hip MG90S servo`;
+    hipServo.rotation.x = Math.PI / 2;
+    hipServo.position.set(0, 0.045, z > 0 ? -0.055 : 0.055);
+    leg.add(hipServo);
+    const hipSidePlate = new THREE.Mesh(new THREE.BoxGeometry(0.25, 0.045, 0.16), aluminum);
+    hipSidePlate.name = `${legName} hip clevis mounting plate`;
+    hipSidePlate.position.set(0, -0.16, 0);
+    leg.add(hipSidePlate);
+    const sideOffset = z > 0 ? 0.075 : -0.075;
+    addRod(THREE, hip, `${legName} upper 6061 link outer rail`, [0, -0.08, sideOffset], [0, -upperLength, sideOffset], 0.026, "#aeb9bc");
+    addRod(THREE, hip, `${legName} upper 6061 link inner rail`, [0, -0.08, -sideOffset], [0, -upperLength, -sideOffset], 0.026, "#89979c");
+    addRod(THREE, hip, `${legName} upper link pivot crossbar`, [0, -0.14, -sideOffset], [0, -0.14, sideOffset], 0.013, "#c1c9ca");
+
+    const knee = new THREE.Group();
+    knee.name = `${legName} knee pitch joint`;
+    knee.position.set(0, -upperLength, 0);
+    hip.add(knee);
+    const kneeServo = createPhysicalPartModel(THREE, servoSpec);
+    kneeServo.name = `${legName} knee MG90S servo`;
+    kneeServo.rotation.x = Math.PI / 2;
+    kneeServo.position.set(0, 0.035, z > 0 ? -0.052 : 0.052);
+    hip.add(kneeServo);
+    const kneeBracket = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.045, 0.13), aluminum);
+    kneeBracket.name = `${legName} knee servo clevis`;
+    kneeBracket.position.set(0, 0, 0);
+    knee.add(kneeBracket);
+    addRod(THREE, knee, `${legName} lower 6061 link outer rail`, [0, -0.07, sideOffset], [0, -lowerLength, sideOffset], 0.023, "#869398");
+    addRod(THREE, knee, `${legName} lower 6061 link inner rail`, [0, -0.07, -sideOffset], [0, -lowerLength, -sideOffset], 0.023, "#b1bbbd");
+    addRod(THREE, knee, `${legName} knee pivot crossbar`, [0, -0.09, -sideOffset], [0, -0.09, sideOffset], 0.012, "#c1c9ca");
+    const foot = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.09, 0.045, 24), new THREE.MeshStandardMaterial({ color: "#252c30", roughness: 0.82 }));
+    foot.name = `${legName} rubber sole foot pad`;
+    foot.position.set(0, -lowerLength - 0.022, 0);
+    knee.add(foot);
+    dogJoints.push({ name: legName, abduction: leg, hip, knee, isFront, isRight });
+
+    // Three-wire harness from the joint stack to the servo controller board.
+    const harnessColor = [0xe2ad3c, 0xe2463d, 0x202b31];
+    for (let conductor = 0; conductor < 3; conductor++) {
+      const side = (conductor - 1) * 0.018;
+      addWire(THREE, frame, [
+        [0.43, 1.88, z > 0 ? 0.26 : -0.26],
+        [0.20, 1.87, z * 0.55 + side],
+        [x * 0.66, 1.63, z + side],
+        [x, 1.37, z + side],
+      ], harnessColor[conductor]);
+    }
+    legIndex++;
+  }
+  // Protected power loom; red/black lead pairs visibly run from the battery to the controller deck.
+  addWire(THREE, frame, [[-0.16, 1.90, -0.28], [0.02, 1.92, -0.18], [0.25, 1.91, -0.08], [0.42, 1.89, -0.03]], 0xd64238);
+  addWire(THREE, frame, [[-0.17, 1.88, -0.29], [0.00, 1.90, -0.19], [0.24, 1.89, -0.09], [0.41, 1.87, -0.04]], 0x222d33);
+  void motion;
+  void legIndex;
 }
 
 function makeRover(THREE: typeof import("three"), root: import("three").Group, motion: MotionTarget[]) {
@@ -544,6 +639,7 @@ function ThreeWorkbench({ model, parts, running, gait, importedModels, onSelect,
   const explodedRef = useRef(exploded);
   const importedSignature = importedModels.map((item) => `${item.id}:${item.object.uuid}`).join("|");
   const [rendererReady, setRendererReady] = useState(false);
+  const [rendererError, setRendererError] = useState<string | null>(null);
 
   useEffect(() => { runningRef.current = running; }, [running]);
   useEffect(() => { gaitRef.current = gait; }, [gait]);
@@ -862,7 +958,13 @@ function ThreeWorkbench({ model, parts, running, gait, importedModels, onSelect,
       };
     };
     let cleanupResize = () => {};
-    void loadScene().then((cleanup) => { if (cleanup) cleanupResize = cleanup; });
+    setRendererReady(false);
+    setRendererError(null);
+    void loadScene().then((cleanup) => { if (cleanup) cleanupResize = cleanup; }).catch((error: unknown) => {
+      if (!active) return;
+      console.error("3D workbench initialization failed", error);
+      setRendererError(error instanceof Error ? error.message : String(error));
+    });
     return () => {
       active = false;
       cancelAnimationFrame(frame);
@@ -877,7 +979,7 @@ function ThreeWorkbench({ model, parts, running, gait, importedModels, onSelect,
   }, [model, parts, onSelect, onSelectPlacedPart, onSelectImportedModel, onPlacedPartTransformChange, onImportedTransformChange, onServoReadings, onPartOverlap, onRegisterStepExport, importedSignature]);
 
   return <div ref={hostRef} className="absolute inset-0" aria-label={`${model} interactive 3D workbench`}>
-    {!rendererReady && <div className="absolute inset-0 grid place-items-center bg-[#f6f9fa]"><div className="rounded-full border border-teal-100 bg-white/90 px-4 py-2 text-sm font-medium text-slate-600 shadow-sm">Preparing 3D workbench…</div></div>}
+    {!rendererReady && <div className="absolute inset-0 grid place-items-center bg-[#f6f9fa]"><div role={rendererError ? "alert" : undefined} className="max-w-[min(90%,34rem)] rounded-xl border border-teal-100 bg-white/95 px-4 py-3 text-sm font-medium text-slate-600 shadow-sm">{rendererError ? `3D workbench could not start: ${rendererError}` : "Preparing 3D workbench…"}</div></div>}
   </div>;
 }
 
@@ -1084,7 +1186,7 @@ export function RobotDesignWorkspace({ onOpenCircuit }: { onOpenCircuit: () => v
         <ChevronDown className="h-4 w-4 shrink-0 text-slate-400" />
       </label>
       <div className="hidden items-center gap-1 rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-500 md:flex"><span className={`h-2 w-2 rounded-full ${saved ? "bg-emerald-500" : "bg-slate-300"}`} />{saved ? "Saved" : "Local draft"}</div>
-      <nav aria-label="Design and circuit workspaces" className="ml-auto flex items-center gap-1 rounded-xl bg-slate-100 p-1">
+      <nav aria-label="Robot build sequence" className="ml-auto flex items-center gap-1 rounded-xl bg-slate-100 p-1">
         <button onClick={() => setTab("Design")} className={`flex h-9 items-center gap-2 rounded-lg px-3 text-sm font-semibold transition ${tab === "Design" ? "bg-white text-teal-800 shadow-sm" : "text-slate-600 hover:text-slate-900"}`}><Layers3 className="h-4 w-4" /><span className="hidden sm:inline">Design</span></button>
         <button onClick={() => setTab("Electronics")} className={`flex h-9 items-center gap-2 rounded-lg px-3 text-sm font-semibold transition ${tab === "Electronics" ? "bg-white text-teal-800 shadow-sm" : "text-slate-600 hover:text-slate-900"}`}><Cpu className="h-4 w-4" /><span className="hidden sm:inline">Electronics</span></button>
         <button onClick={() => setTab("Simulate")} className={`flex h-9 items-center gap-2 rounded-lg px-3 text-sm font-semibold transition ${tab === "Simulate" ? "bg-white text-teal-800 shadow-sm" : "text-slate-600 hover:text-slate-900"}`}><Gauge className="h-4 w-4" /><span className="hidden sm:inline">Simulate</span></button>
@@ -1138,9 +1240,10 @@ export function RobotDesignWorkspace({ onOpenCircuit }: { onOpenCircuit: () => v
                 </div>
               </div>
               {project.model === "Robot dog" && <div className="mb-5 rounded-2xl border border-slate-200 bg-white p-4">
-                <div className="flex items-center justify-between gap-2"><div><p className="text-sm font-semibold text-slate-900">Servo leg assembly</p><p className="mt-0.5 text-xs text-slate-500">4 legs · 3 axes · 12 joint servos</p></div><span className="rounded-lg bg-teal-50 px-2 py-1 text-[10px] font-bold text-teal-800">ASSEMBLED</span></div>
+                <div className="flex items-center justify-between gap-2"><div><p className="text-sm font-semibold text-slate-900">12-servo quadruped layout</p><p className="mt-0.5 text-xs text-slate-500">4 legs · 3 axes · MG90S reference envelope</p></div><span className="rounded-lg bg-teal-50 px-2 py-1 text-[10px] font-bold text-teal-800">REFERENCE BUILD</span></div>
                 <div className="mt-3 grid grid-cols-3 gap-2 text-[10px] text-slate-600"><div className="rounded-lg bg-slate-50 p-2"><b className="block text-slate-800">Abduction</b>moves leg sideways</div><div className="rounded-lg bg-slate-50 p-2"><b className="block text-slate-800">Hip</b>swings the leg</div><div className="rounded-lg bg-slate-50 p-2"><b className="block text-slate-800">Knee</b>bends the lower link</div></div>
-                <p className="mt-3 text-xs leading-5 text-slate-600">The orange servo housings are positioned at the model’s shoulder, hip and knee mounts. Gait tuning exports a channel map for an external PCA9685 driver.</p>
+                <p className="mt-3 text-xs leading-5 text-slate-600">The open-frame model shows mounted micro servos, metal linkage rails, fasteners, a removable battery, ESP32 and PCA9685. Compare joint torque and battery runtime with the exact robot mass and servo data before building.</p>
+                <button onClick={onOpenCircuit} className="mt-3 flex h-9 w-full items-center justify-center gap-2 rounded-lg border border-teal-200 bg-white text-xs font-semibold text-teal-800 hover:bg-teal-50"><Cable className="h-4 w-4" />Build circuit with real parts</button>
                 <button onClick={() => { setTab("Simulate"); setRunning(true); }} className="mt-3 flex h-9 w-full items-center justify-center gap-2 rounded-lg bg-teal-700 text-xs font-semibold text-white transition hover:bg-teal-800"><Gauge className="h-4 w-4" />Tune the gait</button>
               </div>}
               <div className="mb-4 flex items-center justify-between"><div><h3 className="text-sm font-semibold text-slate-800">Mechanical parts</h3><p className="mt-0.5 text-xs text-slate-500">Add modeled parts to the workbench and inspect them in 3D.</p></div><button onClick={() => setTab("Electronics")} className="text-xs font-semibold text-teal-700 hover:text-teal-900">All parts <ArrowLeft className="ml-1 inline h-3 w-3 rotate-180" /></button></div>

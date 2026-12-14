@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 260 160" role="img" aria-labelledby="title desc">
+  <title id="title">2S lithium battery pack reference illustration</title>
+  <desc id="desc">Two-cell series lithium battery pack with protective wrap, a balance lead and red positive and black negative output leads. The exact cells, BMS, connector and current capability depend on the selected pack.</desc>
+  <defs><linearGradient id="wrap" x2="0" y2="1"><stop stop-color="#46565f"/><stop offset="1" stop-color="#202b32"/></linearGradient><linearGradient id="cell" x2="0" y2="1"><stop stop-color="#d9e0dd"/><stop offset=".5" stop-color="#929fa2"/><stop offset="1" stop-color="#606d71"/></linearGradient><filter id="shadow" x="-.2" y="-.2" width="1.4" height="1.5"><feDropShadow dx="0" dy="5" stdDeviation="4" flood-color="#26343a" flood-opacity=".2"/></filter></defs>
+  <rect width="260" height="160" fill="#f7fafb"/>
+  <g filter="url(#shadow)">
+    <rect x="26" y="34" width="136" height="91" rx="20" fill="url(#wrap)" stroke="#131b20" stroke-width="4"/>
+    <rect x="38" y="43" width="54" height="73" rx="17" fill="url(#cell)" stroke="#37444a" stroke-width="3"/><rect x="96" y="43" width="54" height="73" rx="17" fill="url(#cell)" stroke="#37444a" stroke-width="3"/>
+    <path d="M43 49h44m14 0h44" stroke="#eef1eb" stroke-width="3" opacity=".75"/><path d="M93 42v76" stroke="#151d21" stroke-width="4"/>
+    <rect x="58" y="70" width="78" height="22" rx="4" fill="#edf0e9"/><text x="97" y="85" text-anchor="middle" fill="#2b3940" font-family="Arial,sans-serif" font-size="12" font-weight="700">2S PACK</text>
+    <path d="M162 57c22 0 22-17 42-17h25" fill="none" stroke="#d4453c" stroke-width="6" stroke-linecap="round"/><path d="M162 103c22 0 22 18 42 18h25" fill="none" stroke="#242c31" stroke-width="6" stroke-linecap="round"/>
+    <rect x="226" y="31" width="23" height="39" rx="5" fill="#f0eee5" stroke="#989d99" stroke-width="2"/><rect x="226" y="102" width="23" height="39" rx="5" fill="#f0eee5" stroke="#989d99" stroke-width="2"/>
+    <path d="M232 38v18m10-18v18M232 109v18m10-18v18" stroke="#c1ad78" stroke-width="3"/>
+    <path d="M118 35c8-18 30-18 45-14" fill="none" stroke="#dfb846" stroke-width="3"/><rect x="158" y="13" width="30" height="20" rx="3" fill="#f0eee6" stroke="#969b94" stroke-width="2"/><path d="M165 33v7m7-7v7m7-7v7" stroke="#c8ad5d" stroke-width="2"/>
+  </g>
+  <text x="237" y="81" text-anchor="middle" fill="#b23932" font-family="Arial,sans-serif" font-size="9" font-weight="700">PACK +</text><text x="237" y="151" text-anchor="middle" fill="#2c353a" font-family="Arial,sans-serif" font-size="9" font-weight="700">PACK −</text>
+</svg>

@@ -80,18 +80,18 @@ const BUILTIN_PHYSICAL_SEEDS: Record<string, PhysicalSeed> = {
 const extra = (
   id: string, name: string, category: PhysicalPartSpec["category"], description: string,
   dimensionsMm: [number, number, number], massG: number, modelKind: PhysicalModelKind,
-  pinLabels: string[], options: Partial<Pick<PhysicalPartSpec, "mountingHolesMm" | "pcbColor" | "chipLabel">> = {},
+  pinLabels: string[], options: Partial<Pick<PhysicalPartSpec, "mountingHolesMm" | "pcbColor" | "chipLabel" | "imagePath">> = {},
 ): PhysicalPartSpec => ({ id, name, category, description, dimensionsMm, massG, modelKind, pinLabels, electricalModelAvailable: false, ...options });
 
 export const EXTRA_PHYSICAL_PARTS: PhysicalPartSpec[] = [
-  extra("servo-mg90s", "Servo MG90S", "actuators", "Metal gear micro servo · reference size", [22.8, 12.2, 28.5], 13.4, "servo-micro", ["PWM", "+5V", "GND"]),
+  extra("servo-mg90s", "Servo MG90S", "actuators", "Metal gear micro servo · reference size", [22.8, 12.2, 28.5], 13.4, "servo-micro", ["PWM", "+5V", "GND"], { imagePath: "/components/servo-mg90s.svg" }),
   extra("servo-mg995", "Servo MG995", "actuators", "Standard-size metal gear servo · reference size", [40.7, 19.7, 42.9], 55, "servo-standard", ["PWM", "+5V", "GND"]),
   extra("servo-mg996r", "Servo MG996R", "actuators", "High torque standard-size servo · reference size", [40.7, 19.7, 42.9], 55, "servo-standard", ["PWM", "+5V", "GND"]),
   extra("motor-nema17", "NEMA 17 Stepper Motor", "actuators", "42 mm face-frame hybrid stepper · reference size", [42, 42, 48], 280, "motor-nema17", ["A1", "A2", "B1", "B2"], { mountingHolesMm: [[-15.5, -15.5], [15.5, -15.5], [-15.5, 15.5], [15.5, 15.5]] }),
   extra("motor-geared-n20", "N20 Geared DC Motor", "actuators", "Micro metal gearmotor · ratio varies by SKU", [12, 10, 26], 10, "motor-geared", ["M+", "M−"]),
   extra("motor-bldc", "BLDC Outrunner Motor", "actuators", "Hobby brushless motor · three phase leads", [28, 28, 25], 45, "motor-bldc", ["Phase A", "Phase B", "Phase C"]),
   extra("linear-actuator-12v", "12V Mini Linear Actuator", "actuators", "Motorized lead-screw actuator · reference size", [24, 24, 110], 170, "linear-actuator", ["Motor +", "Motor −"]),
-  extra("pca9685-16ch", "PCA9685 16-Channel Servo Driver", "controllers", "I²C PWM controller breakout · reference size", [25, 63, 16], 8, "driver-board", ["VCC", "GND", "SCL", "SDA", "OE", "V+"], { mountingHolesMm: [[-9.5, -28], [9.5, -28], [-9.5, 28], [9.5, 28]], pcbColor: "#187b55", chipLabel: "PCA9685" }),
+  extra("pca9685-16ch", "PCA9685 16-Channel Servo Driver", "controllers", "I²C PWM breakout · logic header and separate servo-power terminal", [25, 63, 16], 8, "driver-board", ["VCC", "GND", "SCL", "SDA", "OE", "V+", "Servo GND"], { mountingHolesMm: [[-9.5, -28], [9.5, -28], [-9.5, 28], [9.5, 28]], pcbColor: "#187b55", chipLabel: "PCA9685", imagePath: "/components/pca9685-16ch.svg" }),
   extra("driver-l298n", "L298N Motor Driver", "controllers", "Dual H-bridge module with heatsink", [43, 43, 27], 28, "driver-board", ["ENA", "IN1", "IN2", "IN3", "IN4", "ENB", "VCC", "GND", "5V", "OUT1–4"], { mountingHolesMm: [[-17, -17], [17, -17], [-17, 17], [17, 17]], pcbColor: "#176b46", chipLabel: "L298N" }),
   extra("driver-l293d", "L293D Motor Driver Board", "controllers", "Dual H-bridge driver breakout", [32, 23, 8], 4, "driver-board", ["VCC1", "VCC2", "GND", "IN1–4", "OUT1–4"], { pcbColor: "#168052", chipLabel: "L293D" }),
   extra("driver-tb6612fng", "TB6612FNG Motor Driver", "controllers", "Dual brushed DC motor driver breakout", [20, 24, 7], 3, "driver-board", ["VM", "VCC", "GND", "AIN1", "AIN2", "PWMA", "BIN1", "BIN2", "PWMB", "STBY"], { pcbColor: "#176f54", chipLabel: "TB6612FNG" }),

@@ -375,7 +375,7 @@ export const UniversalComponent: React.FC<UniversalComponentProps> = ({
         ) : component.imagePath ? (
           <>
             {/* ✅ SERVO: Use dedicated component with rotating horn */}
-            {component.id.includes("servo") ? (
+            {component.id === "servo-sg90" ? (
               <ServoComponent
                 id={component.instanceId}  // ✅ CRITICAL: Unique ID prevents ghost arms
                 angle={isSimulating ? (servoAngle ?? 90) : 90}

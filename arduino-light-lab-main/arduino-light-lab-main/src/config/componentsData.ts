@@ -62,6 +62,15 @@ const makeBoardPinColumn = (
   direction,
 }));
 
+const pca9685OutputPins = Array.from({ length: 16 }, (_, channel) => {
+  const y = (176 + channel * 31) * 0.4;
+  return [
+    { id: `ch${channel}signal`, label: `CH${channel} SIG`, x: 40, y, type: "data" as const, direction: "left" as const },
+    { id: `ch${channel}vcc`, label: `CH${channel} V+`, x: 50, y, type: "power" as const, direction: "left" as const },
+    { id: `ch${channel}gnd`, label: `CH${channel} GND`, x: 60, y, type: "ground" as const, direction: "left" as const },
+  ];
+}).flat();
+
 export const COMPONENT_DATA: ComponentConfig[] = [
   // ===== BOARDS =====
   {
@@ -709,6 +718,108 @@ export const COMPONENT_DATA: ComponentConfig[] = [
     imagePath: "/components/servo-sg90.svg",
   },
   {
+    id: "servo-mg90s",
+    name: "MG90S Metal-Gear Micro Servo",
+    category: "actuators",
+    description: "13.4 g · 22.8 × 12.2 × 28.5 mm reference size · 3-wire JR lead",
+    pins: [
+      { id: "signal", label: "Signal / orange", x: 176, y: 84.8, type: "data", direction: "right" },
+      { id: "vcc", label: "4.8 V supply / red", x: 192, y: 84.8, type: "power", direction: "right", warning: "Use a separately regulated servo supply; do not power the servo from the ESP32 3V3 pin." },
+      { id: "gnd", label: "Ground / brown", x: 208, y: 84.8, type: "ground", direction: "right" },
+    ],
+    width: 240,
+    height: 144,
+    imagePath: "/components/servo-mg90s.svg",
+  },
+  {
+    id: "pca9685-16ch",
+    name: "PCA9685 16-Channel Servo Driver",
+    category: "modules",
+    description: "I²C PWM breakout · separate VCC logic and V+ servo-power terminal",
+    pins: [
+      { id: "vcc", label: "VCC · logic", x: 40, y: 35.4, type: "power", direction: "top" },
+      { id: "gnd", label: "GND · logic", x: 48.4, y: 35.4, type: "ground", direction: "top" },
+      { id: "scl", label: "SCL", x: 56.8, y: 35.4, type: "data", direction: "top" },
+      { id: "sda", label: "SDA", x: 65.2, y: 35.4, type: "data", direction: "top" },
+      { id: "oe", label: "OE", x: 73.6, y: 35.4, type: "digital", direction: "top" },
+      { id: "servo5v", label: "V+ · external servo rail", x: 88.8, y: 36, type: "power", direction: "top", warning: "Separate servo-power terminal; use a regulated supply sized for the exact servos." },
+      { id: "servognd", label: "GND · servo rail", x: 98.8, y: 36, type: "ground", direction: "top" },
+      ...pca9685OutputPins,
+    ],
+    width: 128,
+    height: 308,
+    imagePath: "/components/pca9685-16ch.svg",
+  },
+  {
+    id: "battery-pack-2s",
+    name: "2S Li-ion Battery Pack",
+    category: "modules",
+    description: "Two-cell series pack reference · verify chemistry, BMS and current rating",
+    pins: [
+      { id: "packvcc", label: "Pack +", x: 118.5, y: 25, type: "power", direction: "right", warning: "Check pack voltage, protection board and polarity for the actual battery." },
+      { id: "packgnd", label: "Pack −", x: 118.5, y: 60.5, type: "ground", direction: "right" },
+    ],
+    width: 130,
+    height: 80,
+    imagePath: "/components/battery-pack-2s.svg",
+  },
+  {
+    id: "converter-lm2596",
+    name: "LM2596 Adjustable Buck Converter",
+    category: "modules",
+    description: "Adjustable input/output module · board and usable current vary by seller",
+    pins: [
+      { id: "vin", label: "VIN +", x: 18, y: 38.4, type: "power", direction: "left" },
+      { id: "vingnd", label: "VIN − / GND", x: 18, y: 53.4, type: "ground", direction: "left" },
+      { id: "vout", label: "VOUT +", x: 138, y: 38.4, type: "power", direction: "right" },
+      { id: "voutgnd", label: "VOUT − / GND", x: 138, y: 53.4, type: "ground", direction: "right" },
+    ],
+    width: 156,
+    height: 90,
+    imagePath: "/components/converter-lm2596.svg",
+  },
+  {
+    id: "converter-mp1584",
+    name: "MP1584 Mini Buck Converter",
+    category: "modules",
+    description: "Compact adjustable step-down module · current capability varies by board",
+    pins: [
+      { id: "vin", label: "IN +", x: 24, y: 41.3, type: "power", direction: "left" },
+      { id: "vingnd", label: "IN − / GND", x: 24, y: 65.3, type: "ground", direction: "left" },
+      { id: "vout", label: "OUT +", x: 96, y: 41.3, type: "power", direction: "right" },
+      { id: "voutgnd", label: "OUT − / GND", x: 96, y: 65.3, type: "ground", direction: "right" },
+    ],
+    width: 120,
+    height: 107,
+    imagePath: "/components/converter-mp1584.svg",
+  },
+  {
+    id: "fuse-holder-inline",
+    name: "Inline Blade Fuse Holder",
+    category: "modules",
+    description: "Inline protection for a DC power lead · rating and wire gauge must match",
+    pins: [
+      { id: "input", label: "Battery side", x: 10.2, y: 39, type: "power", direction: "left" },
+      { id: "output", label: "Load side", x: 133.8, y: 39, type: "power", direction: "right" },
+    ],
+    width: 144,
+    height: 78,
+    imagePath: "/components/fuse-holder-inline.svg",
+  },
+  {
+    id: "rocker-switch",
+    name: "Panel Rocker Switch",
+    category: "modules",
+    description: "Latching DC switch reference · check the selected switch's terminal rating",
+    pins: [
+      { id: "input", label: "Supply", x: 41.4, y: 82.2, type: "power", direction: "bottom" },
+      { id: "output", label: "Switched output", x: 66.6, y: 82.2, type: "power", direction: "bottom" },
+    ],
+    width: 108,
+    height: 102,
+    imagePath: "/components/rocker-switch.svg",
+  },
+  {
     id: "dc-motor",
     name: "DC Motor",
     category: "actuators",
@@ -1058,6 +1169,13 @@ export const getComponentIcon = (componentId: string) => {
     "led-matrix-8x8": Grid3x3,
     "tft-display": Tv,
     "servo-sg90": RotateCw,
+    "servo-mg90s": RotateCw,
+    "pca9685-16ch": Cpu,
+    "battery-pack-2s": Zap,
+    "converter-lm2596": Zap,
+    "converter-mp1584": Zap,
+    "fuse-holder-inline": Activity,
+    "rocker-switch": ToggleLeft,
     "dc-motor": Fan,
     "stepper-motor": Repeat,
     buzzer: Volume2,

@@ -381,14 +381,29 @@ function makeProbe(THREE: T, root: Three.Group, spec: PhysicalPartSpec) {
 }
 
 function makeServoDriver(THREE: T, root: Three.Group, spec: PhysicalPartSpec) {
-  addBoard(THREE, root, spec);
   if (spec.id === "pca9685-16ch") {
+    const [width, length] = spec.dimensionsMm;
+    const holes = spec.mountingHolesMm ?? [[-9.5, -28], [9.5, -28], [-9.5, 28], [9.5, 28]];
+    addRoundedPrism(THREE, root, "PCA9685 FR-4 servo controller breakout", width, length, 1.6, spec.pcbColor ?? "#187b55", holes, 1.6);
+    addHoleRims(THREE, root, holes);
+    addChip(THREE, root, "PCA9685 PWM controller", 8, 5, [0, 3.3, 3], 28);
+    addChip(THREE, root, "I2C address and oscillator circuit", 5, 4, [0, 2.8, -9], 8);
     for (let channel = 0; channel < 16; channel++) {
-      const z = -28 + channel * (56 / 15);
-      addPinHeader(THREE, root, `PCA9685 channel ${channel} PWM power ground header`, 3, [0, 2.2, z], "x", 2.54);
+      const z = -19.05 + channel * 2.54;
+      addPinHeader(THREE, root, `PCA9685 output ${channel} three-pin servo header`, 3, [0, 2.1, z], "x", 2.54);
     }
-    addPinHeader(THREE, root, "PCA9685 I2C and control header", 6, [-8.5, 2.1, 0], "z", 2.54);
+    addPinHeader(THREE, root, "PCA9685 VCC GND SCL SDA OE logic header", 5, [0, 2.1, -29], "x", 2.54);
+    box(THREE, root, "PCA9685 servo power terminal block", [10, 6.5, 7], [0, 4.8, 28], "#16834c", 0.08, 0.72);
+    for (const x of [-2.5, 2.5]) verticalCylinder(THREE, root, "PCA9685 power terminal screw", 1.15, 1.1, [x, 8.4, 28], "#c8c9bc", 12);
+    for (let pad = 0; pad < 6; pad++) {
+      const x = -6 + (pad % 3) * 3;
+      const z = pad < 3 ? -14 : -10;
+      box(THREE, root, "PCA9685 I2C address solder jumper", [2, 0.25, 1.6], [x, 2.0, z], "#d3b663", 0.68, 0.26);
+    }
+    for (const z of [-16, 12]) verticalCylinder(THREE, root, "PCA9685 decoupling capacitor", 2.1, 4.5, [8, 3.7, z], "#303b42", 16);
+    return root;
   }
+  addBoard(THREE, root, spec);
   if (spec.id === "driver-a4988" || spec.id === "driver-drv8825") {
     const heat = box(THREE, root, "Stepper driver extruded aluminium heat sink", [9, 8, 9], [0, 8, 0], "#aab4b7", 0.76, 0.27);
     for (let i = 0; i < 4; i++) box(THREE, root, "Stepper driver heatsink rib", [1, 5, 9], [-4 + i * 2.6, 14, 0], "#c0c8c9", 0.8, 0.25);

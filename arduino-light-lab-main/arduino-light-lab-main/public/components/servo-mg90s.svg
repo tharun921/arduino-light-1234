@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 360" role="img" aria-labelledby="title desc">
+  <title id="title">TowerPro MG90S metal-gear micro servo reference SVG</title>
+  <desc id="desc">Original vector reference drawing of a blue MG90S micro servo with mounting ears and holes, metal output bearing, cross horn and three-wire JR lead. Reference envelope 22.8 by 12.2 by 28.5 millimetres. Click the three connector sockets to wire signal, 4.8 volt supply and ground.</desc>
+  <defs>
+    <linearGradient id="caseFront" x1="0" y1="0" x2="0.9" y2="1"><stop stop-color="#3689bd"/><stop offset=".42" stop-color="#1970a7"/><stop offset="1" stop-color="#0b4e7d"/></linearGradient>
+    <linearGradient id="caseTop" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#75b2d2"/><stop offset=".48" stop-color="#3987b4"/><stop offset="1" stop-color="#17618f"/></linearGradient>
+    <linearGradient id="caseSide" x1="0" y1="0" x2="1" y2="0"><stop stop-color="#0e527f"/><stop offset="1" stop-color="#073d65"/></linearGradient>
+    <linearGradient id="alloy" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#f3f4ee"/><stop offset=".5" stop-color="#aeb8b7"/><stop offset="1" stop-color="#697579"/></linearGradient>
+    <filter id="softShadow" x="-.2" y="-.2" width="1.4" height="1.5"><feDropShadow dx="0" dy="8" stdDeviation="7" flood-color="#1d303b" flood-opacity=".22"/></filter>
+  </defs>
+  <rect width="600" height="360" rx="18" fill="#f7fafb"/>
+  <path d="M26 288H574" stroke="#e2e9eb" stroke-width="2"/>
+
+  <!-- Servo case: blue molded nylon housing, stepped gear cover and fixing ears. -->
+  <g filter="url(#softShadow)" stroke-linejoin="round">
+    <path d="M112 100 145 67h175l31 34v121l-33 29H144l-32-28z" fill="url(#caseSide)" stroke="#0b4168" stroke-width="4"/>
+    <path d="M112 100 145 67h175l31 34-34 26H145z" fill="url(#caseTop)" stroke="#195d87" stroke-width="3"/>
+    <path d="M112 100h205v119H112z" fill="url(#caseFront)" stroke="#0d4e79" stroke-width="3"/>
+    <path d="M317 100 351 101v118l-34 0z" fill="url(#caseSide)" stroke="#083f66" stroke-width="3"/>
+    <path d="M112 169h205v12H112z" fill="#0c5889" opacity=".75"/>
+    <path d="M120 97h181M121 180h185" stroke="#8cc2dc" stroke-width="2" opacity=".54"/>
+    <!-- Mounting flanges and clearance bores -->
+    <path d="M111 112H68Q52 112 52 128v43q0 15 16 15h44zM317 112h38q17 0 17 16v43q0 15-17 15h-38z" fill="#2477a8" stroke="#0b4c75" stroke-width="4"/>
+    <circle cx="78" cy="150" r="10" fill="#f7fafb" stroke="#9eacb0" stroke-width="5"/><circle cx="344" cy="150" r="10" fill="#f7fafb" stroke="#9eacb0" stroke-width="5"/>
+    <circle cx="78" cy="150" r="4" fill="#738188"/><circle cx="344" cy="150" r="4" fill="#738188"/>
+    <!-- Molded gearbox lid and cover screws -->
+    <path d="M135 79h165l12 14H123z" fill="#2576a5" stroke="#72b3d2" stroke-width="2"/>
+    <g fill="url(#alloy)" stroke="#637073" stroke-width="2"><circle cx="133" cy="112" r="5"/><circle cx="296" cy="112" r="5"/><circle cx="133" cy="205" r="5"/><circle cx="296" cy="205" r="5"/></g>
+    <g stroke="#46545a" stroke-width="2"><path d="m130 112 6 0M293 112h6M130 205h6M293 205h6"/></g>
+    <!-- Output shaft bearing, spline and supplied cross horn -->
+    <ellipse cx="226" cy="69" rx="29" ry="11" fill="#59686d" stroke="#d0d7d5" stroke-width="4"/>
+    <path d="M203 62v-18q0-9 9-9h28q9 0 9 9v18z" fill="url(#alloy)" stroke="#727e80" stroke-width="3"/>
+    <path d="M151 34h150v13H151zM219 12h14v48h-14z" fill="#eceee7" stroke="#aeb7b5" stroke-width="3"/>
+    <g fill="#909a97"><circle cx="170" cy="40.5" r="3"/><circle cx="190" cy="40.5" r="3"/><circle cx="262" cy="40.5" r="3"/><circle cx="282" cy="40.5" r="3"/><circle cx="226" cy="21" r="3"/><circle cx="226" cy="54" r="3"/></g>
+    <circle cx="226" cy="40" r="5" fill="#737e80" stroke="#e4e8e0" stroke-width="2"/>
+  </g>
+
+  <!-- Three insulated conductors terminate at the keyed 3-way JR/Futaba servo plug. -->
+  <path d="M350 121C392 116 391 190 440 205" fill="none" stroke="#df913e" stroke-width="5" stroke-linecap="round"/>
+  <path d="M350 139C398 140 429 190 480 205" fill="none" stroke="#d13e37" stroke-width="5" stroke-linecap="round"/>
+  <path d="M350 157C405 163 466 190 520 205" fill="none" stroke="#493b32" stroke-width="5" stroke-linecap="round"/>
+  <rect x="422" y="187" width="116" height="52" rx="8" fill="#eeeae0" stroke="#929a98" stroke-width="3"/>
+  <path d="M431 193h99v9h-99z" fill="#d7d8d0"/>
+  <g fill="#222a2e" stroke="#798487" stroke-width="3">
+    <circle cx="440" cy="212" r="12"/><circle cx="480" cy="212" r="12"/><circle cx="520" cy="212" r="12"/>
+  </g>
+  <g fill="#c4ad70"><circle cx="440" cy="212" r="4"/><circle cx="480" cy="212" r="4"/><circle cx="520" cy="212" r="4"/></g>
+  <text x="440" y="258" text-anchor="middle" fill="#b66a27" font-family="Arial,sans-serif" font-size="11" font-weight="700">SIG</text>
+  <text x="480" y="258" text-anchor="middle" fill="#ad3832" font-family="Arial,sans-serif" font-size="11" font-weight="700">+V</text>
+  <text x="520" y="258" text-anchor="middle" fill="#493b32" font-family="Arial,sans-serif" font-size="11" font-weight="700">GND</text>
+
+  <!-- Product identity and sourced physical envelope -->
+  <text x="36" y="310" fill="#263a44" font-family="Arial,sans-serif" font-size="16" font-weight="700">MG90S · 13.4 g · metal gear micro servo</text>
+  <text x="36" y="334" fill="#60737c" font-family="Arial,sans-serif" font-size="12">Reference envelope 22.8 × 12.2 × 28.5 mm · external 4.8 V servo supply</text>
+  <text x="36" y="351" fill="#7a888c" font-family="Arial,sans-serif" font-size="10">Illustrative vector, not a manufacturer CAD drawing. Confirm supplier revision, case dimensions and cable orientation.</text>
+</svg>

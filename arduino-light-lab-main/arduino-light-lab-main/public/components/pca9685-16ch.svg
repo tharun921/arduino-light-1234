@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 770" role="img" aria-labelledby="title desc">
+  <title id="title">PCA9685 sixteen channel servo controller breakout reference illustration</title>
+  <desc id="desc">Top view of a green PCA9685 breakout with sixteen three-pin servo headers, six-pin I2C header, servo power terminal, controller IC, oscillator and mounting holes. Dimensions are reference only; breakout layouts vary by seller.</desc>
+  <defs>
+    <linearGradient id="pcb" x2="0.95" y2="1"><stop stop-color="#20865f"/><stop offset="1" stop-color="#08613f"/></linearGradient>
+    <linearGradient id="metal" x2="0" y2="1"><stop stop-color="#eee8cf"/><stop offset="1" stop-color="#8e8c7c"/></linearGradient>
+    <filter id="shadow" x="-.2" y="-.2" width="1.4" height="1.5"><feDropShadow dx="0" dy="8" stdDeviation="7" flood-color="#183c2d" flood-opacity=".25"/></filter>
+  </defs>
+  <rect width="320" height="770" fill="#f7faf9"/>
+  <g filter="url(#shadow)">
+    <rect x="35" y="58" width="250" height="630" rx="20" fill="url(#pcb)" stroke="#124b38" stroke-width="5"/>
+    <path d="M58 85h204M58 673h204" stroke="#36a171" stroke-width="2" opacity=".65"/>
+    <g fill="#d6d6c9" stroke="#313c39" stroke-width="5">
+      <circle cx="54" cy="76" r="11"/><circle cx="266" cy="76" r="11"/><circle cx="54" cy="670" r="11"/><circle cx="266" cy="670" r="11"/>
+    </g>
+    <g fill="#152c25" stroke="#4e635a" stroke-width="2">
+      <rect x="172" y="186" width="88" height="106" rx="8"/>
+      <rect x="177" y="327" width="78" height="46" rx="6"/>
+      <rect x="175" y="441" width="82" height="26" rx="5"/>
+    </g>
+    <text x="216" y="233" text-anchor="middle" fill="#e3e9df" font-family="Arial,sans-serif" font-size="16" font-weight="700">PCA9685</text>
+    <text x="216" y="257" text-anchor="middle" fill="#95afa2" font-family="Arial,sans-serif" font-size="9">16-channel PWM</text>
+    <text x="216" y="355" text-anchor="middle" fill="#d2ded6" font-family="Arial,sans-serif" font-size="10" font-weight="700">OSCILLATOR</text>
+    <text x="216" y="458" text-anchor="middle" fill="#d2ded6" font-family="Arial,sans-serif" font-size="10" font-weight="700">I2C / ADDRESS</text>
+    <!-- Logic header and external servo-power screw terminal -->
+    <rect x="90" y="75" width="106" height="27" rx="6" fill="#171e1d" stroke="#879b8e" stroke-width="2"/>
+    <g fill="url(#metal)" stroke="#645f4c" stroke-width="1">
+      <circle cx="100" cy="88.5" r="6"/><circle cx="121" cy="88.5" r="6"/><circle cx="142" cy="88.5" r="6"/><circle cx="163" cy="88.5" r="6"/><circle cx="184" cy="88.5" r="6"/>
+    </g>
+    <text x="143" y="119" text-anchor="middle" fill="#eff5ef" font-family="Arial,sans-serif" font-size="8" font-weight="700">VCC · GND · SCL · SDA · OE</text>
+    <rect x="211" y="78" width="47" height="28" rx="4" fill="#218c55" stroke="#91bea1" stroke-width="2"/>
+    <circle cx="222" cy="90" r="5" fill="url(#metal)" stroke="#645f4c"/><circle cx="247" cy="90" r="5" fill="url(#metal)" stroke="#645f4c"/>
+    <text x="235" y="119" text-anchor="middle" fill="#eff5ef" font-family="Arial,sans-serif" font-size="8" font-weight="700">V+ · GND</text>
+    <!-- Sixteen three-pin servo channels, shown with signal, V+ and ground rows -->
+    <g font-family="Arial,sans-serif" font-size="10" font-weight="700" fill="#edf5ee">
+      <text x="66" y="148">SERVO OUTPUTS · 0–15</text>
+      <text x="100" y="158" text-anchor="middle">SIG</text><text x="125" y="158" text-anchor="middle">V+</text><text x="150" y="158" text-anchor="middle">GND</text>
+    </g>
+    <g font-family="Arial,sans-serif" font-size="9" font-weight="700" fill="#e6f0e9">
+      <text x="57" y="185">CH0</text><text x="57" y="216">CH1</text><text x="57" y="247">CH2</text><text x="57" y="278">CH3</text>
+      <text x="57" y="309">CH4</text><text x="57" y="340">CH5</text><text x="57" y="371">CH6</text><text x="57" y="402">CH7</text>
+      <text x="57" y="433">CH8</text><text x="57" y="464">CH9</text><text x="53" y="495">CH10</text><text x="53" y="526">CH11</text>
+      <text x="53" y="557">CH12</text><text x="53" y="588">CH13</text><text x="53" y="619">CH14</text><text x="53" y="650">CH15</text>
+    </g>
+    <g fill="#141a19" stroke="#61786a" stroke-width="1.2">
+      <rect x="80" y="165" width="83" height="22" rx="5"/><rect x="80" y="196" width="83" height="22" rx="5"/>
+      <rect x="80" y="227" width="83" height="22" rx="5"/><rect x="80" y="258" width="83" height="22" rx="5"/>
+      <rect x="80" y="289" width="83" height="22" rx="5"/><rect x="80" y="320" width="83" height="22" rx="5"/>
+      <rect x="80" y="351" width="83" height="22" rx="5"/><rect x="80" y="382" width="83" height="22" rx="5"/>
+      <rect x="80" y="413" width="83" height="22" rx="5"/><rect x="80" y="444" width="83" height="22" rx="5"/>
+      <rect x="80" y="475" width="83" height="22" rx="5"/><rect x="80" y="506" width="83" height="22" rx="5"/>
+      <rect x="80" y="537" width="83" height="22" rx="5"/><rect x="80" y="568" width="83" height="22" rx="5"/>
+      <rect x="80" y="599" width="83" height="22" rx="5"/><rect x="80" y="630" width="83" height="22" rx="5"/>
+    </g>
+    <g fill="url(#metal)" stroke="#6e684f" stroke-width="1">
+      <g id="pins">
+        <circle cx="100" cy="176" r="6"/><circle cx="125" cy="176" r="6"/><circle cx="150" cy="176" r="6"/>
+        <circle cx="100" cy="207" r="6"/><circle cx="125" cy="207" r="6"/><circle cx="150" cy="207" r="6"/>
+        <circle cx="100" cy="238" r="6"/><circle cx="125" cy="238" r="6"/><circle cx="150" cy="238" r="6"/>
+        <circle cx="100" cy="269" r="6"/><circle cx="125" cy="269" r="6"/><circle cx="150" cy="269" r="6"/>
+        <circle cx="100" cy="300" r="6"/><circle cx="125" cy="300" r="6"/><circle cx="150" cy="300" r="6"/>
+        <circle cx="100" cy="331" r="6"/><circle cx="125" cy="331" r="6"/><circle cx="150" cy="331" r="6"/>
+        <circle cx="100" cy="362" r="6"/><circle cx="125" cy="362" r="6"/><circle cx="150" cy="362" r="6"/>
+        <circle cx="100" cy="393" r="6"/><circle cx="125" cy="393" r="6"/><circle cx="150" cy="393" r="6"/>
+        <circle cx="100" cy="424" r="6"/><circle cx="125" cy="424" r="6"/><circle cx="150" cy="424" r="6"/>
+        <circle cx="100" cy="455" r="6"/><circle cx="125" cy="455" r="6"/><circle cx="150" cy="455" r="6"/>
+        <circle cx="100" cy="486" r="6"/><circle cx="125" cy="486" r="6"/><circle cx="150" cy="486" r="6"/>
+        <circle cx="100" cy="517" r="6"/><circle cx="125" cy="517" r="6"/><circle cx="150" cy="517" r="6"/>
+        <circle cx="100" cy="548" r="6"/><circle cx="125" cy="548" r="6"/><circle cx="150" cy="548" r="6"/>
+        <circle cx="100" cy="579" r="6"/><circle cx="125" cy="579" r="6"/><circle cx="150" cy="579" r="6"/>
+        <circle cx="100" cy="610" r="6"/><circle cx="125" cy="610" r="6"/><circle cx="150" cy="610" r="6"/>
+        <circle cx="100" cy="641" r="6"/><circle cx="125" cy="641" r="6"/><circle cx="150" cy="641" r="6"/>
+      </g>
+    </g>
+    <text x="160" y="698" text-anchor="middle" fill="#e6f0e9" font-family="Arial,sans-serif" font-size="12" font-weight="700">PCA9685 · I²C PWM SERVO BREAKOUT</text>
+    <text x="160" y="721" text-anchor="middle" fill="#b8d6c5" font-family="Arial,sans-serif" font-size="9">Illustrative reference · vendor layouts and dimensions vary</text>
+  </g>
+</svg>

@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 160" role="img" aria-labelledby="title desc">
+  <title id="title">MP1584 mini buck converter reference SVG</title>
+  <desc id="desc">Compact adjustable MP1584 step-down converter reference board with four solder pads, switching inductor, capacitors and trim potentiometer. Board layout and current capability vary by supplier.</desc>
+  <defs><linearGradient id="pcb" x2="1" y2="1"><stop stop-color="#269361"/><stop offset="1" stop-color="#0d6340"/></linearGradient><filter id="shadow" x="-.2" y="-.2" width="1.4" height="1.5"><feDropShadow dx="0" dy="4" stdDeviation="4" flood-color="#22332c" flood-opacity=".22"/></filter></defs>
+  <rect width="180" height="160" rx="12" fill="#f7faf8"/>
+  <g filter="url(#shadow)">
+    <rect x="24" y="24" width="132" height="112" rx="8" fill="url(#pcb)" stroke="#10513a" stroke-width="4"/>
+    <rect x="52" y="45" width="34" height="34" rx="5" fill="#283338" stroke="#aab7b2" stroke-width="3"/><path d="M58 49h22v5H58z" fill="#d4dad4"/>
+    <circle cx="113" cy="60" r="13" fill="#303a3e" stroke="#b3bbb7" stroke-width="3"/><circle cx="113" cy="60" r="3" fill="#d0b26a"/>
+    <rect x="75" y="92" width="31" height="22" rx="4" fill="#252e32" stroke="#9fa9a6" stroke-width="2"/><text x="90" y="107" text-anchor="middle" fill="#dde3dd" font-family="Arial,sans-serif" font-size="7" font-weight="700">MP1584</text>
+    <g fill="#b7c0bd" stroke="#586662" stroke-width="2"><circle cx="36" cy="36" r="4"/><circle cx="144" cy="36" r="4"/><circle cx="36" cy="124" r="4"/><circle cx="144" cy="124" r="4"/></g>
+    <g fill="#d1d6cd"><rect x="29" y="52" width="14" height="20" rx="2"/><rect x="29" y="88" width="14" height="20" rx="2"/><rect x="137" y="52" width="14" height="20" rx="2"/><rect x="137" y="88" width="14" height="20" rx="2"/></g>
+    <g fill="#c9ad62"><circle cx="36" cy="62" r="4"/><circle cx="36" cy="98" r="4"/><circle cx="144" cy="62" r="4"/><circle cx="144" cy="98" r="4"/></g>
+  </g>
+  <text x="36" y="47" text-anchor="middle" fill="#eff7f0" font-family="Arial,sans-serif" font-size="7" font-weight="700">IN+</text><text x="36" y="119" text-anchor="middle" fill="#eff7f0" font-family="Arial,sans-serif" font-size="7" font-weight="700">IN−</text>
+  <text x="144" y="47" text-anchor="middle" fill="#eff7f0" font-family="Arial,sans-serif" font-size="7" font-weight="700">OUT+</text><text x="144" y="119" text-anchor="middle" fill="#eff7f0" font-family="Arial,sans-serif" font-size="7" font-weight="700">OUT−</text>
+</svg>

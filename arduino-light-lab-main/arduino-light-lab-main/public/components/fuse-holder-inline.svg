@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 130" role="img" aria-labelledby="title desc">
+  <title id="title">Inline automotive blade fuse holder reference SVG</title>
+  <desc id="desc">Inline wired automotive fuse holder with a covered blade fuse and two insulated leads. Fuse rating and holder wire gauge must match the actual power circuit.</desc>
+  <defs><linearGradient id="cover" x2="0" y2="1"><stop stop-color="#eb675d"/><stop offset="1" stop-color="#9f2d2a"/></linearGradient><filter id="shadow" x="-.2" y="-.3" width="1.4" height="1.6"><feDropShadow dx="0" dy="5" stdDeviation="4" flood-color="#29353a" flood-opacity=".22"/></filter></defs>
+  <rect width="240" height="130" rx="10" fill="#f8fafb"/>
+  <path d="M17 65h53M170 65h53" stroke="#d5483e" stroke-width="12" stroke-linecap="round"/><path d="M17 65h53M170 65h53" stroke="#f28577" stroke-width="3" stroke-linecap="round"/>
+  <g filter="url(#shadow)">
+    <path d="M70 39q0-13 14-13h72q14 0 14 13v52q0 13-14 13H84q-14 0-14-13z" fill="#343d40" stroke="#212a2e" stroke-width="4"/>
+    <rect x="84" y="34" width="72" height="61" rx="10" fill="url(#cover)" stroke="#f28d81" stroke-width="3"/>
+    <path d="M100 43h40v10h-40z" fill="#f3ded5" opacity=".48"/><path d="M106 83c7-17 9-17 14 0s9 17 14 0" fill="none" stroke="#ebc56c" stroke-width="5" stroke-linecap="round"/>
+    <path d="M78 48H50v34h28M162 48h28v34h-28" fill="none" stroke="#b8c3c3" stroke-width="5"/>
+  </g>
+  <text x="28" y="47" text-anchor="middle" fill="#b33d35" font-family="Arial,sans-serif" font-size="10" font-weight="700">FROM BATTERY</text><text x="212" y="47" text-anchor="middle" fill="#b33d35" font-family="Arial,sans-serif" font-size="10" font-weight="700">TO LOAD</text>
+  <text x="120" y="121" text-anchor="middle" fill="#5a6b72" font-family="Arial,sans-serif" font-size="10" font-weight="700">INLINE FUSE · SELECT RATING FOR THE WIRE AND LOAD</text>
+</svg>
