@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="340" height="540" viewBox="0 0 340 540" role="img" aria-labelledby="title description">
+  <title id="title">STM32 Blue Pill F103C8 development board</title>
+  <desc id="description">A realistic vector view of a typical STM32F103C8 Blue Pill board with micro USB, STM32 microcontroller, oscillator, boot and reset controls, status LEDs, labeled GPIO headers, and a four-pin SWD header.</desc>
+  <defs>
+    <linearGradient id="pcb" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#14799e"/><stop offset=".46" stop-color="#0878a8"/><stop offset="1" stop-color="#075c86"/></linearGradient>
+    <linearGradient id="metal" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#e7ebea"/><stop offset=".45" stop-color="#9ca6a7"/><stop offset="1" stop-color="#687476"/></linearGradient>
+    <linearGradient id="blackPackage" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#343b3d"/><stop offset="1" stop-color="#111719"/></linearGradient>
+    <filter id="shadow" x="-25%" y="-15%" width="150%" height="140%"><feDropShadow dx="0" dy="5" stdDeviation="5" flood-color="#101820" flood-opacity=".38"/></filter>
+  </defs>
+  <g filter="url(#shadow)">
+    <!-- Narrow two-sided FR-4 board and edge plating -->
+    <rect x="70" y="20" width="200" height="500" rx="7" fill="url(#pcb)" stroke="#064b68" stroke-width="4"/>
+    <path d="M76 31h8v477h-8m180-477h8v477h-8" fill="none" stroke="#81c1d2" stroke-opacity=".38" stroke-width="1.2"/>
+    <path d="M99 75h24v22h-9v16m92 27h20v20m-142 77h28v-19h12m69 41h32v-15h13m-118 57h-24v26h17m92 13h30v26h-22m-111 42h28v-16h24m61 17h27v-21h13" fill="none" stroke="#a5d5aa" stroke-opacity=".18" stroke-width="1.3"/>
+    <!-- USB Micro-B connector at the programming end -->
+    <rect x="137" y="2" width="66" height="42" rx="6" fill="url(#metal)" stroke="#536063" stroke-width="3"/>
+    <rect x="146" y="7" width="48" height="27" rx="4" fill="#252d30" stroke="#aab0ae" stroke-width="1.5"/>
+    <path d="M151 13h38v13h-38z" fill="#11191b"/><path d="M157 10v3m26-3v3" stroke="#eff0ea" stroke-width="1.5"/>
+    <text x="170" y="54" text-anchor="middle" fill="#d4e9de" font-family="Arial,sans-serif" font-size="7" font-weight="700">USB</text>
+    <!-- Board silk and the square STM32F103C8T6 package -->
+    <text x="170" y="70" text-anchor="middle" fill="#e0f0e7" font-family="Arial,sans-serif" font-size="9" font-weight="700">STM32F103C8T6</text>
+    <g stroke="#d3d7c5" stroke-width="1.1" fill="#c6c8bd">
+      <path d="M137 163h-7v4h7m0 8h-7v4h7m0 8h-7v4h7m0 8h-7v4h7m0 8h-7v4h7m0 8h-7v4h7m0 8h-7v4h7m0 8h-7v4h7"/>
+      <path d="M203 163h7v4h-7m0 8h7v4h-7m0 8h7v4h-7m0 8h7v4h-7m0 8h7v4h-7m0 8h7v4h-7m0 8h7v4h-7m0 8h7v4h-7"/>
+      <path d="M145 154v-7h4v7m8 0v-7h4v7m8 0v-7h4v7m8 0v-7h4v7m-24 70v7h4v-7m8 0v7h4v-7m8 0v7h4v-7m8 0v7h4v-7"/>
+    </g>
+    <rect x="137" y="154" width="66" height="70" rx="4" fill="url(#blackPackage)" stroke="#080e10" stroke-width="2.5"/>
+    <rect x="142" y="159" width="56" height="60" rx="2" fill="#171d1f" stroke="#4d5556" stroke-width="1.2"/>
+    <circle cx="147" cy="164" r="2.3" fill="#b8c0bc"/>
+    <text x="170" y="184" text-anchor="middle" fill="#e0e3dd" font-family="Arial,sans-serif" font-size="9" font-weight="700">STM32</text>
+    <text x="170" y="197" text-anchor="middle" fill="#9ba7a6" font-family="Arial,sans-serif" font-size="5.4">F103C8T6</text>
+    <text x="170" y="209" text-anchor="middle" fill="#687575" font-family="Arial,sans-serif" font-size="4.5">CORTEX-M3</text>
+    <!-- Crystal cans, 3.3 V regulator, USB interface, and support passives -->
+    <rect x="108" y="160" width="18" height="26" rx="3" fill="url(#metal)" stroke="#697273" stroke-width="1.4"/><text x="117" y="176" text-anchor="middle" fill="#384344" font-family="Arial,sans-serif" font-size="4.8" font-weight="700">8.0</text>
+    <rect x="109" y="203" width="15" height="22" rx="3" fill="url(#metal)" stroke="#697273" stroke-width="1.2"/><text x="116.5" y="216" text-anchor="middle" fill="#384344" font-family="Arial,sans-serif" font-size="4.2">32K</text>
+    <rect x="212" y="164" width="18" height="23" rx="2" fill="#202729" stroke="#687173" stroke-width="1.3"/><text x="221" y="178" text-anchor="middle" fill="#adb6b1" font-family="Arial,sans-serif" font-size="4.4">AMS</text>
+    <rect x="215" y="196" width="14" height="13" rx="1.5" fill="#252b2c" stroke="#717a77"/><text x="222" y="205" text-anchor="middle" fill="#c2c9c3" font-family="Arial,sans-serif" font-size="4">U2</text>
+    <rect x="103" y="237" width="15" height="10" rx="1" fill="#c6c9b9" stroke="#66726c"/><rect x="122" y="238" width="15" height="9" rx="1" fill="#c6c9b9" stroke="#66726c"/>
+    <g fill="#b9bdaa" stroke="#66706b" stroke-width=".7"><rect x="218" y="220" width="10" height="7" rx="1"/><rect x="218" y="232" width="10" height="7" rx="1"/><rect x="105" y="253" width="9" height="7" rx="1"/></g>
+    <text x="229" y="232" text-anchor="middle" fill="#cae2d5" font-family="Arial,sans-serif" font-size="5.5">USB FS</text>
+    <!-- Boot-0 jumper, reset switch, and indicator LEDs -->
+    <text x="170" y="287" text-anchor="middle" fill="#d9eee2" font-family="Arial,sans-serif" font-size="7" font-weight="700">BOOT0</text>
+    <rect x="151" y="294" width="38" height="17" rx="2" fill="#e2c65d" stroke="#76682f" stroke-width="1.5"/>
+    <rect x="158" y="298" width="8" height="9" rx="1" fill="#756c39"/><rect x="174" y="298" width="8" height="9" rx="1" fill="#756c39"/>
+    <rect x="155" y="337" width="30" height="27" rx="5" fill="#232b2d" stroke="#899696" stroke-width="2"/>
+    <rect x="161" y="343" width="18" height="15" rx="3" fill="#b7c0bd" stroke="#596366" stroke-width="1"/>
+    <text x="170" y="375" text-anchor="middle" fill="#d9eee2" font-family="Arial,sans-serif" font-size="6.5" font-weight="700">RESET</text>
+    <rect x="107" y="398" width="16" height="12" rx="2" fill="#152321" stroke="#85a89a"/>
+    <circle cx="115" cy="404" r="4" fill="#83df83" stroke="#d6f6c6" stroke-width="1.2"/>
+    <text x="115" y="420" text-anchor="middle" fill="#d8ebe1" font-family="Arial,sans-serif" font-size="5.5">PC13</text>
+    <rect x="217" y="398" width="16" height="12" rx="2" fill="#152321" stroke="#85a89a"/>
+    <circle cx="225" cy="404" r="4" fill="#e84542" stroke="#ffd6c9" stroke-width="1.2"/>
+    <text x="225" y="420" text-anchor="middle" fill="#d8ebe1" font-family="Arial,sans-serif" font-size="5.5">PWR</text>
+    <text x="170" y="454" text-anchor="middle" fill="#e0f0e7" font-family="Arial,sans-serif" font-size="10" font-weight="700">BLUE PILL</text>
+    <text x="170" y="468" text-anchor="middle" fill="#a5d5c0" font-family="Arial,sans-serif" font-size="6.5">STM32duino · 3.3 V GPIO</text>
+  </g>
+  <!-- Two 20-pin socket strips and SWD header, aligned to the simulator anchors. -->
+  <g fill="#111719" stroke="#354447" stroke-width="1.4"><rect x="70" y="23" width="21" height="490" rx="2"/><rect x="249" y="23" width="21" height="490" rx="2"/><rect x="108" y="516" width="124" height="21" rx="3"/></g>
+  <g fill="#090e10" stroke="#9ca9aa" stroke-width="1.8">
+    <circle cx="80" cy="30" r="5"/><circle cx="80" cy="55" r="5"/><circle cx="80" cy="80" r="5"/><circle cx="80" cy="105" r="5"/><circle cx="80" cy="130" r="5"/><circle cx="80" cy="155" r="5"/><circle cx="80" cy="180" r="5"/><circle cx="80" cy="205" r="5"/><circle cx="80" cy="230" r="5"/><circle cx="80" cy="255" r="5"/><circle cx="80" cy="280" r="5"/><circle cx="80" cy="305" r="5"/><circle cx="80" cy="330" r="5"/><circle cx="80" cy="355" r="5"/><circle cx="80" cy="380" r="5"/><circle cx="80" cy="405" r="5"/><circle cx="80" cy="430" r="5"/><circle cx="80" cy="455" r="5"/><circle cx="80" cy="480" r="5"/><circle cx="80" cy="505" r="5"/>
+    <circle cx="260" cy="30" r="5"/><circle cx="260" cy="55" r="5"/><circle cx="260" cy="80" r="5"/><circle cx="260" cy="105" r="5"/><circle cx="260" cy="130" r="5"/><circle cx="260" cy="155" r="5"/><circle cx="260" cy="180" r="5"/><circle cx="260" cy="205" r="5"/><circle cx="260" cy="230" r="5"/><circle cx="260" cy="255" r="5"/><circle cx="260" cy="280" r="5"/><circle cx="260" cy="305" r="5"/><circle cx="260" cy="330" r="5"/><circle cx="260" cy="355" r="5"/><circle cx="260" cy="380" r="5"/><circle cx="260" cy="405" r="5"/><circle cx="260" cy="430" r="5"/><circle cx="260" cy="455" r="5"/><circle cx="260" cy="480" r="5"/><circle cx="260" cy="505" r="5"/>
+  </g>
+  <g font-family="Arial,sans-serif" font-size="8" font-weight="bold" fill="#f4f7f5">
+    <text x="88" y="33">VBAT</text><text x="88" y="58">PC13</text><text x="88" y="83">PC14</text><text x="88" y="108">PC15</text><text x="88" y="133">PA0 / A0</text><text x="88" y="158">PA1 / A1</text><text x="88" y="183">PA2 / A2</text><text x="88" y="208">PA3 / A3</text><text x="88" y="233">PA4 / A4</text><text x="88" y="258">PA5 / A5</text><text x="88" y="283">PA6 / A6</text><text x="88" y="308">PA7 / A7</text><text x="88" y="333">PB0 / A8</text><text x="88" y="358">PB1 / A9</text><text x="88" y="383">PB10</text><text x="88" y="408">PB11</text><text x="88" y="433">NRST</text><text x="88" y="458">3V3</text><text x="88" y="483">GND</text><text x="88" y="508">5V</text>
+    <text x="252" y="33" text-anchor="end">GND</text><text x="252" y="58" text-anchor="end">GND</text><text x="252" y="83" text-anchor="end">3V3</text><text x="252" y="108" text-anchor="end">PB12</text><text x="252" y="133" text-anchor="end">PB13</text><text x="252" y="158" text-anchor="end">PB14</text><text x="252" y="183" text-anchor="end">PB15</text><text x="252" y="208" text-anchor="end">PA8</text><text x="252" y="233" text-anchor="end">PA9</text><text x="252" y="258" text-anchor="end">PA10</text><text x="252" y="283" text-anchor="end">PA11</text><text x="252" y="308" text-anchor="end">PA12</text><text x="252" y="333" text-anchor="end">PA15</text><text x="252" y="358" text-anchor="end">PB3</text><text x="252" y="383" text-anchor="end">PB4</text><text x="252" y="408" text-anchor="end">PB5</text><text x="252" y="433" text-anchor="end">PB6</text><text x="252" y="458" text-anchor="end">PB7</text><text x="252" y="483" text-anchor="end">PB8</text><text x="252" y="508" text-anchor="end">PB9</text>
+  </g>
+  <g fill="#090e10" stroke="#9ca9aa" stroke-width="1.8"><circle cx="120" cy="527" r="5"/><circle cx="153" cy="527" r="5"/><circle cx="187" cy="527" r="5"/><circle cx="220" cy="527" r="5"/></g>
+  <g font-family="Arial,sans-serif" font-size="8" font-weight="bold" fill="#f4f7f5"><text x="120" y="539" text-anchor="middle">3V3</text><text x="153" y="539" text-anchor="middle">PA13</text><text x="187" y="539" text-anchor="middle">PA14</text><text x="220" y="539" text-anchor="middle">GND</text></g>
+</svg>

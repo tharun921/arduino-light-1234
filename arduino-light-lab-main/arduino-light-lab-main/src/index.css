@@ -8,6 +8,7 @@
         opacity: 0.6;
         transform: scale(1);
     }
+
     100% {
         opacity: 1;
         transform: scale(1.05);
@@ -19,6 +20,7 @@
         opacity: 0.4;
         box-shadow: 0 0 10px rgba(255, 165, 0, 0.4);
     }
+
     100% {
         opacity: 0.8;
         box-shadow: 0 0 20px rgba(255, 165, 0, 0.8);
@@ -132,6 +134,48 @@ All colors MUST be HSL.
     }
 }
 
+@keyframes traffic-drive {
+    from { transform: translate(-5vw, -50%); }
+    to { transform: translate(105vw, -50%); }
+}
+
+.traffic-vehicle {
+    animation: traffic-drive 9s linear infinite;
+}
+
+.soil-color-transition {
+    transition: fill 900ms ease, opacity 900ms ease;
+}
+
+.watering-can-active {
+    transform-box: fill-box;
+    transform-origin: 80% 80%;
+    animation: watering-tilt 450ms ease-in-out infinite alternate;
+}
+
+.water-pour-animation {
+    animation: water-pulse 240ms ease-in-out infinite alternate;
+}
+
+.water-pour-animation path {
+    animation: water-flow 450ms linear infinite;
+}
+
+@keyframes watering-tilt {
+    from { transform: rotate(0deg); }
+    to { transform: rotate(13deg); }
+}
+
+@keyframes water-pulse {
+    from { opacity: .65; }
+    to { opacity: 1; }
+}
+
+@keyframes water-flow {
+    from { stroke-dashoffset: 0; }
+    to { stroke-dashoffset: -42; }
+}
+
 @layer base {
     * {
         @apply border-border;
@@ -140,4 +184,99 @@ All colors MUST be HSL.
     body {
         @apply bg-background text-foreground;
     }
+}
+
+.robot-workspace .robot-stage-canvas {
+    display: block;
+    cursor: grab;
+    touch-action: none;
+}
+
+.robot-workspace .robot-stage-canvas:active {
+    cursor: grabbing;
+}
+
+.robot-workspace aside section > div,
+.robot-workspace aside section > header {
+    scrollbar-color: #cbd5d8 transparent;
+    scrollbar-width: thin;
+}
+
+/* Custom thin slider styling for PIR sensor and other compact panels */
+.thin-slider {
+    -webkit-appearance: none;
+    appearance: none;
+    height: 3px !important;
+    background: transparent;
+    cursor: pointer;
+}
+
+.thin-slider::-webkit-slider-runnable-track {
+    height: 3px;
+    border-radius: 2px;
+}
+
+.thin-slider::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: #fff;
+    cursor: pointer;
+    margin-top: -3.5px;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+}
+
+.thin-slider::-moz-range-track {
+    height: 3px;
+    border-radius: 2px;
+}
+
+.thin-slider::-moz-range-thumb {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: #fff;
+    cursor: pointer;
+    border: none;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+}
+
+/* Ultra thin variant */
+input[type="range"][style*="height: 3px"] {
+    -webkit-appearance: none;
+    appearance: none;
+}
+
+input[type="range"][style*="height: 3px"]::-webkit-slider-runnable-track {
+    height: 3px;
+    border-radius: 2px;
+}
+
+input[type="range"][style*="height: 3px"]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #fff;
+    cursor: pointer;
+    margin-top: -2.5px;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+}
+
+input[type="range"][style*="height: 3px"]::-moz-range-track {
+    height: 3px;
+    border-radius: 2px;
+}
+
+input[type="range"][style*="height: 3px"]::-moz-range-thumb {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #fff;
+    cursor: pointer;
+    border: none;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
 }

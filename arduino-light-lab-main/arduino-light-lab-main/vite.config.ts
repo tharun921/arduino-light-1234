@@ -11,6 +11,9 @@ export default defineConfig(({ mode }) => ({
     open: true,
     strictPort: false,
   },
+  worker: {
+    format: "es",
+  },
   plugins: [react(), mode === "development" && componentTagger()].filter(
     Boolean,
   ),
@@ -18,5 +21,8 @@ export default defineConfig(({ mode }) => ({
     alias: {
       "@": path.resolve(__dirname, "./src"),
     },
+  },
+  optimizeDeps: {
+    exclude: ["occt-wasm"],
   },
 }));

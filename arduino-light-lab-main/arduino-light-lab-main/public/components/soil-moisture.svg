@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 260 560" role="img" aria-labelledby="title desc">
+  <title id="title">YL-69 soil moisture sensor</title>
+  <desc id="desc">A two-prong soil probe connected to a small analog and digital comparator module.</desc>
+  <defs>
+    <linearGradient id="board" x2="0" y2="1"><stop stop-color="#218a69"/><stop offset="1" stop-color="#12654f"/></linearGradient>
+    <linearGradient id="metal" x2="1"><stop stop-color="#a76d31"/><stop offset=".4" stop-color="#f0c37d"/><stop offset=".75" stop-color="#c58c49"/><stop offset="1" stop-color="#8c592c"/></linearGradient>
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="180%"><feDropShadow dx="0" dy="7" stdDeviation="7" flood-color="#0d3029" flood-opacity=".2"/></filter>
+  </defs>
+  <!-- Comparator module and its 4-pin output header -->
+  <g filter="url(#shadow)">
+    <rect x="34" y="27" width="192" height="116" rx="13" fill="url(#board)" stroke="#0b5544" stroke-width="4"/>
+    <path d="M45 42h170M45 129h170" stroke="#57b99a" stroke-opacity=".45" stroke-width="2"/>
+    <circle cx="49" cy="42" r="5" fill="#b5d7c7"/><circle cx="211" cy="128" r="5" fill="#b5d7c7"/>
+    <rect x="72" y="61" width="55" height="42" rx="4" fill="#202a31" stroke="#111a20" stroke-width="3"/>
+    <path d="M78 55v6m12-6v6m12-6v6m12-6v6m-36 42v6m12-6v6m12-6v6m12-6v6" stroke="#d6d8ce" stroke-width="2"/>
+    <rect x="150" y="51" width="40" height="40" rx="5" fill="#1b272c" stroke="#d6b85f" stroke-width="3"/>
+    <circle cx="170" cy="71" r="11" fill="#e8d8a3"/><path d="M170 61v20m-10-10h20" stroke="#9a7839" stroke-width="2"/>
+    <circle cx="202" cy="103" r="6" fill="#ed5650" stroke="#ffaaa0" stroke-width="2"/>
+    <text x="61" y="119" fill="#dcf5e9" font-family="Arial,sans-serif" font-size="10" font-weight="700">YL-69 / LM393</text>
+    <rect x="54" y="140" width="153" height="24" rx="5" fill="#d5d9d6" stroke="#969f9c" stroke-width="2"/>
+    <g fill="#d6ae5b" stroke="#8b6934" stroke-width="1.5">
+      <rect x="65" y="154" width="9" height="32" rx="2"/><rect x="101" y="154" width="9" height="32" rx="2"/>
+      <rect x="151" y="154" width="9" height="32" rx="2"/><rect x="187" y="154" width="9" height="32" rx="2"/>
+    </g>
+    <g fill="#f4f5ed" font-family="Arial,sans-serif" font-size="8" font-weight="700" text-anchor="middle">
+      <text x="69" y="151">VCC</text><text x="105" y="151">DO</text><text x="155" y="151">AO</text><text x="191" y="151">GND</text>
+    </g>
+  </g>
+  <!-- Two-core lead to the fork probe -->
+  <path d="M96 185 C81 205 91 219 103 233M166 185 C182 205 169 220 157 233" fill="none" stroke="#263c3b" stroke-width="7" stroke-linecap="round"/>
+  <path d="M96 185 C81 205 91 219 103 233" fill="none" stroke="#c94d42" stroke-width="3" stroke-linecap="round"/>
+  <path d="M166 185 C182 205 169 220 157 233" fill="none" stroke="#20292c" stroke-width="3" stroke-linecap="round"/>
+  <!-- Insulated probe body -->
+  <path d="M73 224 Q73 213 84 213h91q11 0 11 11v241q0 13-13 13h-9v-89h-48v89h-9q-13 0-13-13z" fill="url(#board)" stroke="#104d3e" stroke-width="4" filter="url(#shadow)"/>
+  <path d="M84 242h80v122H84z" fill="#277e62" opacity=".8"/>
+  <path d="M93 254v192q0 7 7 7h9V254zm48 0v199h9q7 0 7-7V254z" fill="url(#metal)" stroke="#87592d" stroke-width="2"/>
+  <path d="M98 261v166m48-166v166" stroke="#ffe0a6" stroke-opacity=".65" stroke-width="3"/>
+  <path d="M85 274h78M85 286h78" stroke="#75b89d" stroke-opacity=".45" stroke-width="2"/>
+  <circle cx="130" cy="232" r="7" fill="#bfd2c8" stroke="#5d756b" stroke-width="3"/>
+  <path d="M79 383h84" stroke="#d7ebdf" stroke-opacity=".7" stroke-dasharray="5 5" stroke-width="2"/>
+  <text x="130" y="400" fill="#e5f1e9" font-family="Arial,sans-serif" font-size="10" font-weight="700" text-anchor="middle">INSERT INTO SOIL</text>
+</svg>

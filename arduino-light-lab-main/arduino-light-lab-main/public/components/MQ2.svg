@@ -1,0 +1,53 @@
+<svg width="400" height="300" viewBox="0 0 400 300" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="metalGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" style="stop-color:#999;stop-opacity:1" />
+      <stop offset="50%" style="stop-color:#fff;stop-opacity:1" />
+      <stop offset="100%" style="stop-color:#999;stop-opacity:1" />
+    </linearGradient>
+    
+    <pattern id="meshPattern" x="0" y="0" width="3" height="3" patternUnits="userSpaceOnUse">
+      <path d="M 3 0 L 0 0 0 3" fill="none" stroke="#444" stroke-width="0.3"/>
+    </pattern>
+
+    <linearGradient id="pcbGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" style="stop-color:#005f5f;stop-opacity:1" />
+      <stop offset="100%" style="stop-color:#003333;stop-opacity:1" />
+    </linearGradient>
+  </defs>
+
+  <rect x="40" y="80" width="220" height="140" rx="8" fill="url(#pcbGrad)" stroke="#002222" stroke-width="2"/>
+
+  <circle cx="130" cy="150" r="50" fill="url(#metalGrad)" stroke="#888" stroke-width="1"/>
+  <circle cx="130" cy="150" r="42" fill="#a0a0a0" stroke="#666" stroke-width="1"/>
+  <circle cx="130" cy="150" r="42" fill="url(#meshPattern)"/>
+  
+  <text x="130" y="155" font-family="Arial" font-size="14" font-weight="bold" fill="#222" text-anchor="middle">MQ-6</text>
+
+  <rect x="260" y="110" width="30" height="80" fill="#0066ff" stroke="#0044cc" stroke-width="1" />
+  
+  <g fill="#c0c0c0" stroke="#888" stroke-width="0.5">
+    <rect x="290" y="120" width="40" height="4" rx="1" /> <rect x="290" y="140" width="40" height="4" rx="1" /> <rect x="290" y="160" width="40" height="4" rx="1" /> <rect x="290" y="180" width="40" height="4" rx="1" /> </g>
+
+  <g fill="#e0e0e0" stroke="#777" stroke-width="1">
+    <circle cx="250" cy="122" r="5" />
+    <circle cx="250" cy="142" r="5" />
+    <circle cx="250" cy="162" r="5" />
+    <circle cx="250" cy="182" r="5" />
+  </g>
+
+  <g font-family="Arial" font-size="9" font-weight="bold" fill="#fff" text-anchor="end">
+    <text x="240" y="125">AOUT</text>
+    <text x="240" y="145">DOUT</text>
+    <text x="240" y="165">GND</text>
+    <text x="240" y="185">VCC</text>
+  </g>
+
+  <circle cx="60" cy="100" r="8" fill="#111" opacity="0.4" />
+  <circle cx="60" cy="98" r="7" fill="#ccc" />
+  <circle cx="60" cy="200" r="8" fill="#111" opacity="0.4" />
+  <circle cx="60" cy="198" r="7" fill="#ccc" />
+
+  <rect x="200" y="100" width="15" height="8" rx="2" fill="#333" />
+  <rect x="200" y="115" width="15" height="8" rx="2" fill="#333" />
+  <rect x="200" y="170" width="10" height="15" rx="1" fill="#ff0000" opacity="0.8" /> </svg>

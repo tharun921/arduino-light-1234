@@ -8,15 +8,47 @@
  */
 
 const fs = require('fs').promises;
+const fsSync = require('fs');
 const path = require('path');
+const os = require('os');
 
 class ServoLibraryInjector {
     constructor() {
-        // Path to Arduino AVR core Servo library
-        this.servoLibPath = path.join(
-            process.env.LOCALAPPDATA || process.env.HOME,
-            'Arduino15/packages/arduino/hardware/avr/1.8.6/libraries/Servo/src'
-        );
+        // ✅ FIX: Dynamically discover AVR core path instead of hardcoding 1.8.6
+        this.servoLibPath = this._findServoLibPath();
+    }
+
+    /**
+     * Dynamically find the Servo library source path based on installed AVR core version
+     */
+    _findServoLibPath() {
+        const localData = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
+        const roots = [
+            path.join(os.homedir(), 'Documents', 'Arduino', 'libraries'),
+            process.env.OneDrive && path.join(process.env.OneDrive, 'Documents', 'Arduino', 'libraries'),
+            process.env.USERPROFILE && path.join(process.env.USERPROFILE, 'Documents', 'Arduino', 'libraries')
+        ].filter(Boolean);
+        const avrRoot = path.join(localData, 'Arduino15', 'packages', 'arduino', 'hardware', 'avr');
+        try {
+            if (fsSync.existsSync(avrRoot)) {
+                roots.push(...fsSync.readdirSync(avrRoot)
+                    .filter(name => fsSync.existsSync(path.join(avrRoot, name, 'libraries')))
+                    .sort((a,b) => b.localeCompare(a, undefined, {numeric:true}))
+                    .map(name => path.join(avrRoot, name, 'libraries')));
+            }
+        } catch (err) {
+            console.warn('⚠️ ServoInjector: Could not inspect Arduino libraries:', err.message);
+        }
+        for (const root of roots) {
+            const src = path.join(root, 'Servo', 'src');
+            if (['Servo.h','avr/Servo.cpp','avr/ServoTimers.h']
+                .every(file => fsSync.existsSync(path.join(src, file)))) {
+                console.log('📁 ServoInjector: Found complete Servo library:', src);
+                return src;
+            }
+        }
+        console.warn('⚠️ ServoInjector: No complete Servo source library found; Arduino CLI will resolve the installed library.');
+        return null;
     }
 
     /**
@@ -33,7 +65,9 @@ class ServoLibraryInjector {
      */
     async injectServoLibrary(projectDir) {
         try {
+            if (!this.servoLibPath) return false;
             console.log('🔧 Injecting Servo library into sketch...');
+            console.log(`   Source path: ${this.servoLibPath}`);
 
             // Create Servo subfolder in sketch
             const servoDir = path.join(projectDir, 'Servo');

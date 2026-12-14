@@ -1,7 +1,9 @@
 import React, { useState, useRef, useEffect } from "react";
+import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 import { Button } from "./ui/button";
-import { Plus, Play, Square, Code, Trash2, RotateCw, Download, MoreVertical, X, Library } from "lucide-react";
+import { Plus, Play, Square, Code, Trash2, MoreHorizontal, FolderOpen, X, Library, Sparkles, Save, LayoutGrid, Loader2, ZoomIn, ZoomOut, LocateFixed, Box } from "lucide-react";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { ComponentLibrary } from "./ComponentLibrary";
 import { LibraryManager } from "./LibraryManager";
 import { CodeEditor } from "./CodeEditor";
@@ -11,16 +13,29 @@ import { getLCDEngine } from "../simulation/LCDEngine";
 import { getOLEDEngine } from "../simulation/OLEDEngine";
 import { getTurbidityEngine, TurbidityEngine, MediumType } from "../simulation/TurbidityEngine";
 import { getServoEngine } from "../simulation/ServoEngine";
+import { getSevenSegmentEngine } from "../simulation/SevenSegmentEngine";
+import { getDHT11Engine } from "../simulation/DHT11Engine";
+import { getDHT22Engine } from "../simulation/DHT22Engine";
+import { getPIREngine } from "../simulation/PIREngine";
+import { getMQ2Engine, MQ2Engine, GasType } from "../simulation/MQ2Engine";
 import { simulateLCDFromCode } from "../simulation/LCDHardwareSimulator";
 import { UniversalComponent } from "./components/UniversalComponent";
 import { PlacedComponent } from "@/types/components";
 import { COMPONENT_DATA } from "@/config/componentsData";
+import { getStm32BoardProfile, isStm32Board, stm32PinNumber } from "@/config/boardProfiles";
 import { saveProject, getAllProjects, loadProject, deleteProject, type Project } from "@/utils/projectStorage";
 import { AVREmulator, type HexSegment } from "../emulator/AVREmulator";
 import { HardwareAbstractionLayer } from "../emulator/HardwareAbstractionLayer";
 import { AVR8jsWrapper } from "../emulator/AVR8jsWrapper";
+import { Esp32SketchRuntime, Stm32SketchRuntime } from "../emulator/Esp32SketchRuntime";
 import { getPWMRouter } from "../emulator/PWMRouter";
 import { getSimulationClock } from "../emulator/SimulationClock";
+import { routeWire, roundedWirePath, type WireDirection } from "@/utils/circuitWireRouter";
+import { inferPinDirection } from "@/utils/wireRouting";
+import { getSoilMoistureEnvironment, subscribeSoilMoistureEnvironment } from "@/simulation/SoilMoistureEnvironment";
+import { configureTrafficPins, getTrafficSignalState, resetTrafficSignalState, subscribeTrafficSignals, updateTrafficSignalPin } from "@/simulation/TrafficEnvironment";
+import { getUltrasonicEnvironment, subscribeUltrasonicEnvironment } from "@/simulation/UltrasonicEnvironment";
+import { createStm32ParallelLcdSketch } from "./stm32Sketches";
 
 
 interface Wire {
@@ -43,15 +58,167 @@ interface PinConnection {
   wireId: string;
 }
 
-export const SimulationCanvas = () => {
+function getEsp32ButtonPins(parts: PlacedComponent[], wires: Wire[]): Record<string, number> {
+  const board = parts.find((part) => part.id === "esp32-devkit-v1");
+  if (!board) return {};
+  const result: Record<string, number> = {};
+  for (const button of parts.filter((part) => part.id === "push-button")) {
+    for (const pin of button.pins) {
+      const fullPinId = button.instanceId + "-" + pin.id;
+      const wire = wires.find((item) => item.startPinId === fullPinId || item.endPinId === fullPinId);
+      if (!wire) continue;
+      const boardPinId = wire.startPinId === fullPinId ? wire.endPinId : wire.startPinId;
+      if (!boardPinId.startsWith(board.instanceId + "-")) continue;
+      const match = boardPinId.slice(board.instanceId.length + 1).match(/^gpio(\d+)$/i);
+      if (match) {
+        result[button.instanceId] = Number(match[1]);
+        break;
+      }
+    }
+  }
+  return result;
+}
+
+function getStm32ButtonPins(parts: PlacedComponent[], wires: Wire[]): Record<string, number> {
+  const board = parts.find((part) => isStm32Board(part.id));
+  if (!board) return {};
+  const result: Record<string, number> = {};
+  for (const button of parts.filter((part) => part.id === "push-button")) {
+    for (const pin of button.pins) {
+      const fullPinId = button.instanceId + "-" + pin.id;
+      const wire = wires.find((item) => item.startPinId === fullPinId || item.endPinId === fullPinId);
+      if (!wire) continue;
+      const boardPinId = wire.startPinId === fullPinId ? wire.endPinId : wire.startPinId;
+      if (!boardPinId.startsWith(board.instanceId + "-")) continue;
+      const pinNumber = stm32PinNumber(board.id, boardPinId.slice(board.instanceId.length + 1));
+      if (pinNumber !== undefined) {
+        result[button.instanceId] = pinNumber;
+        break;
+      }
+    }
+  }
+  return result;
+}
+
+import { CircuitChat } from "./CircuitChat";
+import { plan, type Design } from "./circuitPlanner";
+type CanvasDraft = {parts:PlacedComponent[]; wires:Wire[]; code:string};
+type WorkspacePanel = "assistant" | "components" | "code";
+const findStm32Board = (parts: PlacedComponent[]) => parts.find((part) => isStm32Board(part.id));
+
+function createWiredStm32LcdSketch(board: PlacedComponent, parts: PlacedComponent[], wires: Wire[]): string | undefined {
+  const profile = getStm32BoardProfile(board.id);
+  const displays = parts.filter((part) => part.id === "lcd-16x2");
+  if (!profile || displays.length !== 1) return undefined;
+
+  const display = displays[0];
+  const mapped: Record<string, number> = {};
+  const powerPins = new Set<string>();
+  for (const wire of wires) {
+    const displayPinId = wire.startPinId.startsWith(display.instanceId + "-")
+      ? wire.startPinId
+      : wire.endPinId.startsWith(display.instanceId + "-")
+        ? wire.endPinId
+        : undefined;
+    if (!displayPinId) continue;
+    const boardPinId = wire.startPinId === displayPinId ? wire.endPinId : wire.startPinId;
+    if (!boardPinId.startsWith(board.instanceId + "-")) continue;
+
+    const terminal = displayPinId.slice(display.instanceId.length + 1).toLowerCase();
+    const boardPinName = boardPinId.slice(board.instanceId.length + 1).toLowerCase();
+    if (terminal === "vdd" || terminal === "vss") powerPins.add(terminal);
+    const number = profile.pinNumbers[boardPinName];
+    if (number !== undefined && ["rs", "e", "d4", "d5", "d6", "d7"].includes(terminal)) {
+      mapped[terminal === "e" ? "enable" : terminal] = number;
+    }
+  }
+
+  if (!powerPins.has("vdd") || !powerPins.has("vss") ||
+      !["rs", "enable", "d4", "d5", "d6", "d7"].every((pin) => mapped[pin] !== undefined)) {
+    return undefined;
+  }
+  return createStm32ParallelLcdSketch({
+    rs: mapped.rs, enable: mapped.enable,
+    d4: mapped.d4, d5: mapped.d5, d6: mapped.d6, d7: mapped.d7,
+  });
+}
+
+function isStm32CubeHalSketch(code: string): boolean {
+  return /#\s*include\s*[<"]main\.h[>"]/i.test(code) ||
+    /\b(?:I2C_HandleTypeDef|HAL_I2C_[A-Za-z0-9_]+)\b/.test(code);
+}
+
+function normalizePlacedComponents(components: PlacedComponent[]): PlacedComponent[] {
+  return components.map((component) => {
+    const stm32Profile = getStm32BoardProfile(component.id);
+    const componentProfile = stm32Profile && COMPONENT_DATA.find((item) => item.id === component.id);
+    if (!stm32Profile || !componentProfile) return component;
+
+    const previousWidth = component.width || componentProfile.width;
+    const previousHeight = component.height || componentProfile.height;
+    return {
+      ...component,
+      // Keep old projects visually centered while adopting the smaller board and matching pins.
+      x: component.x + (previousWidth - componentProfile.width) / 2,
+      y: component.y + (previousHeight - componentProfile.height) / 2,
+      width: componentProfile.width,
+      height: componentProfile.height,
+      pins: componentProfile.pins,
+    };
+  });
+}
+
+const soilMoistureDemoSketch = `const int soilPin = A0;
+const int dryReference = 900;
+const int wetReference = 300;
+
+void setup() {
+  Serial.begin(9600);
+}
+
+void loop() {
+  int raw = analogRead(soilPin);
+  int moisture = map(raw, dryReference, wetReference, 0, 100);
+  moisture = constrain(moisture, 0, 100);
+
+  Serial.print("Soil ADC: ");
+  Serial.print(raw);
+  Serial.print(" | Estimated moisture: ");
+  Serial.print(moisture);
+  Serial.println("%");
+  delay(500);
+}
+`;
+export const SimulationCanvas = ({ onOpenDesign }: { onOpenDesign?: () => void } = {}) => {
+  const navigate = useNavigate();
+  const [activePanel, setActivePanel] = useState<WorkspacePanel | null>(null);
+  const toggleWorkspacePanel = (panel: WorkspacePanel) => {
+    setActivePanel((current) => current === panel ? null : panel);
+  };
+  const [tutorId, setTutorId] = useState("");
+  const [selectedComponentId, setSelectedComponentId] = useState("");
+  const [focusPins, setFocusPins] = useState<string[]>([]);
+  const inspectPart = (id: string) => {
+    setTutorId(id);
+    setSelectedComponentId(id);
+    setFocusPins([]);
+  };
   const [isSimulating, setIsSimulating] = useState(false);
-  const [showLibrary, setShowLibrary] = useState(false);
   const [showLibraryManager, setShowLibraryManager] = useState(false);
-  const [showCodeEditor, setShowCodeEditor] = useState(false);
   const [placedComponents, setPlacedComponents] = useState<PlacedComponent[]>(
     [],
   );
   const [wires, setWires] = useState<Wire[]>([]);
+  const isEsp32Target = placedComponents.some((part) => part.id === "esp32-devkit-v1");
+  const activeStm32Board = findStm32Board(placedComponents);
+  const activeStm32Profile = getStm32BoardProfile(activeStm32Board?.id);
+  const isStm32Target = Boolean(activeStm32Profile);
+  const [esp32RunInProgress, setEsp32RunInProgress] = useState(false);
+  const [esp32RunRequestId, setEsp32RunRequestId] = useState(0);
+  const esp32RuntimeRef = useRef<Esp32SketchRuntime | null>(null);
+  const stm32RuntimeRef = useRef<Stm32SketchRuntime | null>(null);
+  const [simulationScreenshot, setSimulationScreenshot] = useState<string | null>(null);
+  const [circuitStorageReady, setCircuitStorageReady] = useState(false);
   const [drawingWire, setDrawingWire] = useState<{
     startX: number;
     startY: number;
@@ -63,7 +230,23 @@ export const SimulationCanvas = () => {
   const [draggingComponent, setDraggingComponent] = useState<string | null>(
     null,
   );
+  const componentDragRef = useRef<{
+    instanceId: string;
+    pointerId: number;
+    offsetX: number;
+    offsetY: number;
+    x: number;
+    y: number;
+  } | null>(null);
+  const pendingDragPointerRef = useRef<{ pointerId: number; clientX: number; clientY: number } | null>(null);
+  const dragFrameRef = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (dragFrameRef.current !== null) cancelAnimationFrame(dragFrameRef.current);
+    esp32RuntimeRef.current?.stop();
+    stm32RuntimeRef.current?.stop();
+  }, []);
   const [currentCode, setCurrentCode] = useState<string>("");
+  const [compilerOutput, setCompilerOutput] = useState("");
   const [compiledCode, setCompiledCode] = useState<{
     pinStates?: Record<string, number>;
     pinModes?: Record<string, string>;
@@ -100,6 +283,20 @@ export const SimulationCanvas = () => {
   const [showProjectsMenu, setShowProjectsMenu] = useState(false);
   const [savedProjects, setSavedProjects] = useState<Project[]>([]);
   const canvasRef = useRef<HTMLDivElement>(null);
+  const [canvasZoom, setCanvasZoom] = useState(1);
+  const [canvasOffset, setCanvasOffset] = useState({ x: 0, y: 0 });
+  const [canvasViewport, setCanvasViewport] = useState({ width: 1200, height: 800 });
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const updateViewport = () => setCanvasViewport({ width: canvas.clientWidth, height: canvas.clientHeight });
+    updateViewport();
+    const observer = new ResizeObserver(updateViewport);
+    observer.observe(canvas);
+    return () => observer.disconnect();
+  }, []);
+  const runProjectRef = useRef<(code: string) => void>(() => undefined);
+  const connectSoilSensorRef = useRef<() => void>(() => undefined);
 
   // Compiler Mode state
   const [useCompilerMode, setUseCompilerMode] = useState(true); // ✅ Arduino CLI + AVR8.js (real compiler)
@@ -109,6 +306,74 @@ export const SimulationCanvas = () => {
   const [emulatorRunning, setEmulatorRunning] = useState(false);
   const emulatorIntervalRef = useRef<number | null>(null);
 
+  // Feed the soil scene's ADC model into the selected board's analog input.
+  useEffect(() => {
+    const syncSoilInput = (state: ReturnType<typeof getSoilMoistureEnvironment>) => {
+      const sensor = placedComponents.find((part) => part.id === "soil-moisture");
+      if (!sensor) return;
+      const sensorPin = sensor.instanceId + "-aout";
+      const wire = wires.find((item) => item.startPinId === sensorPin || item.endPinId === sensorPin);
+      if (!wire) return;
+      const otherPinId = wire.startPinId === sensorPin ? wire.endPinId : wire.startPinId;
+      const board = placedComponents.find((part) =>
+        (part.id === "arduino-uno" || part.id === "esp32-devkit-v1" || isStm32Board(part.id)) &&
+        otherPinId.startsWith(part.instanceId + "-"),
+      );
+      if (!board) return;
+      const pinId = otherPinId.slice(board.instanceId.length + 1).toLowerCase();
+      const analogPin = pinId.match(/^a([0-5])$/);
+      const gpioPin = pinId.match(/^gpio(\d+)$/);
+      const stm32Pin = isStm32Board(board.id) ? stm32PinNumber(board.id, pinId) : undefined;
+      if (board.id === "arduino-uno" && analogPin) {
+        avr8jsEmulator?.setAnalogValue(14 + Number(analogPin[1]), state.voltage);
+      } else if (board.id === "esp32-devkit-v1" && gpioPin) {
+        esp32RuntimeRef.current?.setAnalogInput(Number(gpioPin[1]), state.adcValue * 4095 / 1023);
+      } else if (isStm32Board(board.id) && stm32Pin !== undefined) {
+        stm32RuntimeRef.current?.setAnalogInput(stm32Pin, state.adcValue * 4095 / 1023);
+      }
+    };
+    syncSoilInput(getSoilMoistureEnvironment());
+    return subscribeSoilMoistureEnvironment(syncSoilInput);
+  }, [avr8jsEmulator, isSimulating, placedComponents, wires]);
+  // The focused ultrasonic lab drives the same HC-SR04 model used by the sketch.
+  useEffect(() => {
+    const syncUltrasonicInput = (state: ReturnType<typeof getUltrasonicEnvironment>) => {
+      const ultrasonic = getUltrasonicEngine();
+      placedComponents.filter((part) => part.id === "hc-sr04").forEach((sensor) => {
+        ultrasonic.setDistance(sensor.instanceId, state.distanceCm);
+      });
+    };
+    syncUltrasonicInput(getUltrasonicEnvironment());
+    return subscribeUltrasonicEnvironment(syncUltrasonicInput);
+  }, [placedComponents]);
+
+  // Feed the road scene into the live sensor engines and AVR digital input.
+  // FC-51 style IR obstacle modules pull OUT low when a vehicle is detected.
+  useEffect(() => {
+    const syncTrafficInputs = (state: ReturnType<typeof getTrafficSignalState>) => {
+      const ultrasonic = getUltrasonicEngine();
+      placedComponents.filter((part) => part.id === "hc-sr04").forEach((sensor) => {
+        ultrasonic.setDistance(sensor.instanceId, state.distanceCm);
+      });
+
+      const irSensor = placedComponents.find((part) => part.id === "ir-sensor");
+      const board = findStm32Board(placedComponents)
+        ?? placedComponents.find((part) => part.id === "esp32-devkit-v1")
+        ?? placedComponents.find((part) => part.id === "arduino-uno");
+      if (!irSensor || !board) return;
+      const sensorPin = `${irSensor.instanceId}-out`;
+      const wire = wires.find((item) => item.startPinId === sensorPin || item.endPinId === sensorPin);
+      if (!wire) return;
+      const boardPinId = wire.startPinId === sensorPin ? wire.endPinId : wire.startPinId;
+      if (!boardPinId.startsWith(`${board.instanceId}-`)) return;
+      const pinNumber = Number(extractArduinoPinNumber(boardPinId));
+      if (!Number.isInteger(pinNumber)) return;
+      setBoardDigitalInput(pinNumber, !state.irDetected);
+    };
+    syncTrafficInputs(getTrafficSignalState());
+    return subscribeTrafficSignals(syncTrafficInputs);
+  }, [avr8jsEmulator, placedComponents, wires]);
+
   // Water Chamber Turbidity Editor state
   const [editingWaterChamber, setEditingWaterChamber] = useState<string | null>(null); // instanceId of water chamber being edited
   const [waterChamberTurbidity, setWaterChamberTurbidity] = useState<number>(50); // Current turbidity value (0-1000 NTU)
@@ -116,6 +381,35 @@ export const SimulationCanvas = () => {
   // 🦾 Servo Motor state - tracks real-time servo angles for UI updates
   const [servoAngles, setServoAngles] = useState<Record<string, number>>({}); // instanceId -> angle (0-180°)
 
+  // 🌡️ DHT11 Sensor state - tracks temperature and humidity for UI editing
+  const [editingDHT11, setEditingDHT11] = useState<string | null>(null); // instanceId of DHT11 being edited
+  const [dht11Temperature, setDHT11Temperature] = useState<number>(25); // Current temperature value (0-50°C)
+  const [dht11Humidity, setDHT11Humidity] = useState<number>(50); // Current humidity value (20-90%)
+  const [dht11Values, setDHT11Values] = useState<Record<string, { temperature: number; humidity: number }>>({}); // All DHT11 values
+
+  // 🌡️ DHT22 Sensor state - HIGH PRECISION: tracks temperature and humidity for UI editing
+  const [editingDHT22, setEditingDHT22] = useState<string | null>(null); // instanceId of DHT22 being edited
+  const [dht22Temperature, setDHT22Temperature] = useState<number>(22); // Current temperature value (-40 to 80°C)
+  const [dht22Humidity, setDHT22Humidity] = useState<number>(45); // Current humidity value (0-100%)
+  const [dht22Values, setDHT22Values] = useState<Record<string, { temperature: number; humidity: number }>>({}); // All DHT22 values
+
+  // 🚶 PIR Motion Sensor state - tracks motion detection for UI editing
+  const [editingPIR, setEditingPIR] = useState<string | null>(null); // instanceId of PIR being edited
+  const [pirMotionLevel, setPirMotionLevel] = useState<number>(0); // Current motion level (0-100)
+  const [pirTriggerMode, setPirTriggerMode] = useState<'human' | 'animal'>('human'); // Detection mode
+  const [pirSensitivity, setPirSensitivity] = useState<number>(70); // Sensitivity (0-100%)
+  const [pirValues, setPirValues] = useState<Record<string, { motionLevel: number; triggerMode: 'human' | 'animal'; sensitivity: number }>>({}); // All PIR values
+
+  // 💨 MQ-2 Gas Sensor state - tracks gas levels for UI editing
+  const [editingMQ2, setEditingMQ2] = useState<string | null>(null); // instanceId of MQ2 being edited
+  const [mq2GasPPM, setMQ2GasPPM] = useState<number>(0); // Current gas level (0-100,000 ppm)
+  const [mq2GasType, setMQ2GasType] = useState<GasType>('lpg'); // Type of gas being detected
+  const [mq2Threshold, setMQ2Threshold] = useState<number>(1000); // Digital threshold (ppm)
+  const [mq2Values, setMQ2Values] = useState<Record<string, { ppm: number; gasType: GasType; threshold: number }>>({});
+
+  // 💡 DYNAMIC PIN STATES - Real-time port state from AVR8js emulator
+  // This triggers LED re-renders when digitalWrite() is called conditionally (e.g., based on sensor readings)
+  const [dynamicPinStates, setDynamicPinStates] = useState<Record<string, boolean>>({});
 
   // ═══════════════════════════════════════════════════════════════════
   // 💾 AUTO-SAVE & AUTO-LOAD CIRCUIT (Browser Storage)
@@ -127,7 +421,7 @@ export const SimulationCanvas = () => {
       const savedCircuit = localStorage.getItem('arduino-circuit');
       if (savedCircuit) {
         const circuit = JSON.parse(savedCircuit);
-        if (circuit.components) setPlacedComponents(circuit.components);
+        if (circuit.components) setPlacedComponents(normalizePlacedComponents(circuit.components));
         if (circuit.wires) setWires(circuit.wires);
         if (circuit.code) setCurrentCode(circuit.code);
         console.log('✅ Circuit loaded from browser storage');
@@ -135,13 +429,21 @@ export const SimulationCanvas = () => {
       }
     } catch (error) {
       console.error('Failed to load saved circuit:', error);
+    } finally {
+      setCircuitStorageReady(true);
     }
   }, []); // Run only once on mount
 
   // Auto-save circuit to localStorage whenever it changes
   useEffect(() => {
-    // Skip saving if nothing is placed yet
-    if (placedComponents.length === 0 && wires.length === 0) return;
+    // Wait for auto-load so the initial empty React state cannot overwrite a saved circuit.
+    if (!circuitStorageReady) return;
+
+    // Persist an empty canvas too, so removed parts and wires do not return after refresh.
+    if (placedComponents.length === 0 && wires.length === 0 && !currentCode.trim()) {
+      localStorage.removeItem('arduino-circuit');
+      return;
+    }
 
     try {
       const circuit = {
@@ -155,7 +457,7 @@ export const SimulationCanvas = () => {
     } catch (error) {
       console.error('Failed to save circuit:', error);
     }
-  }, [placedComponents, wires, currentCode]); // Save when any changes
+  }, [circuitStorageReady, placedComponents, wires, currentCode]); // Save when any changes
 
   // ═══════════════════════════════════════════════════════════════════
   // 🔄 AUTO-UPDATE PIN CONNECTIONS
@@ -189,337 +491,28 @@ export const SimulationCanvas = () => {
       });
     }
 
-    // Show content on OLED
-    setTimeout(() => {
-      console.log('🖥️ OLED setTimeout: Running...');
-      console.log('🖥️ OLED: hasOLEDs =', oledEngine.hasOLEDs());
-      console.log('🖥️ OLED: compiledCode =', compiledCode);
-      console.log('🖥️ OLED: compiledCode?.code type =', typeof compiledCode?.code);
-
-      if (oledEngine.hasOLEDs()) {
-        // Check for code in compiledCode.code OR currentCode (the source code)
-        const codeToCheck = compiledCode?.code || currentCode || '';
-        console.log('🖥️ OLED: Code to check (first 200 chars):', codeToCheck.substring(0, 200));
-
-        if (codeToCheck) {
-          // Parse setTextColor to get the color
-          const colorRegex = /display\.setTextColor\s*\(\s*(\w+)/gi;
-          const colorMatch = colorRegex.exec(codeToCheck);
-          const textColor = colorMatch ? colorMatch[1].toUpperCase() : 'WHITE';
-          console.log(`🖥️ OLED: Text color = ${textColor}`);
-
-          // Parse setTextSize to get scale
-          const sizeRegex = /display\.setTextSize\s*\(\s*(\d+)/gi;
-          const sizeMatch = sizeRegex.exec(codeToCheck);
-          const textSize = sizeMatch ? parseInt(sizeMatch[1]) : 1;
-          console.log(`🖥️ OLED: Text size = ${textSize}`);
-
-          // Set color on all OLEDs
-          oledEngine.setColorAll(textColor);
-
-          // ✅ NEW: Detect scrolling patterns in the code
-          // Look for patterns like: x--, scrollX--, posX--, etc.
-          const hasSoftwareScroll =
-            /\w*[xX]\s*--/.test(codeToCheck) ||      // x--, scrollX--, posX-- (scroll left)
-            /\w*[xX]\s*\+\+/.test(codeToCheck) ||    // x++, scrollX++ (scroll right)
-            /--\s*\w*[xX]\b/.test(codeToCheck) ||    // --x, --scrollX (scroll left)
-            /\+\+\s*\w*[xX]\b/.test(codeToCheck) ||  // ++x, ++scrollX (scroll right)
-            /\w*[xX]\s*-=/.test(codeToCheck) ||      // x -= n, scrollX -= n (scroll left)
-            /\w*[xX]\s*\+=/.test(codeToCheck);       // x += n, scrollX += n (scroll right)
-
-          const hasHardwareScroll =
-            /startscrollleft/i.test(codeToCheck) ||  // Hardware scroll left
-            /startscrollright/i.test(codeToCheck);   // Hardware scroll right
-
-          const hasScrollPattern = hasSoftwareScroll || hasHardwareScroll;
-
-          // Determine scroll direction
-          const isLeftScroll = /\w*[xX]\s*--/.test(codeToCheck) || /--\s*\w*[xX]\b/.test(codeToCheck) || /\w*[xX]\s*-=/.test(codeToCheck) || /startscrollleft/i.test(codeToCheck);
-          const scrollDirection = isLeftScroll ? 'left' : 'right';
-
-          // Parse delay value for scroll speed - ONLY for software scrolling
-          // For hardware scroll, use default fast speed (30ms)
-          let scrollDelay = 30; // Default fast speed
-
-          if (hasSoftwareScroll && !hasHardwareScroll) {
-            // Look for delay() near the x-- pattern (in the loop)
-            const delayRegex = /delay\s*\(\s*(\d+)\s*\)/gi;
-            const delayMatch = delayRegex.exec(codeToCheck);
-            if (delayMatch) {
-              const delayVal = parseInt(delayMatch[1]);
-              // Only use if it's a reasonable scroll delay (< 200ms)
-              if (delayVal < 200) {
-                scrollDelay = delayVal;
-              }
-            }
-          }
-
-          console.log(`🖥️ OLED: Scroll pattern detected = ${hasScrollPattern} (hardware=${hasHardwareScroll}), direction = ${scrollDirection}, delay = ${scrollDelay}ms`);
-
-          // ═══════════════════════════════════════════════════════════════════
-          // Parse display content more intelligently
-          // ═══════════════════════════════════════════════════════════════════
-
-          // 1. Try to find scrollText variable definition (for complex scripts)
-          const scrollTextRegex = /(?:String\s+)?scrollText\s*=\s*["']([^"']+)["']/i;
-          const scrollTextMatch = scrollTextRegex.exec(codeToCheck);
-          const scrollTextValue = scrollTextMatch ? scrollTextMatch[1] : null;
-
-          // 2. Split code into setup() and loop() sections
-          const setupMatch = codeToCheck.match(/void\s+setup\s*\(\s*\)\s*\{([\s\S]*?)(?=void\s+loop|$)/i);
-          const loopMatch = codeToCheck.match(/void\s+loop\s*\(\s*\)\s*\{([\s\S]*?)$/i);
-
-          const setupCode = setupMatch ? setupMatch[1] : '';
-          const loopCode = loopMatch ? loopMatch[1] : '';
-
-          // 3. Parse prints from setup() - these are STATIC text
-          const printRegex = /display\.(print|println)\s*\(\s*["']([^"']*?)["']\s*\)/gi;
-          const staticTexts: { text: string; row: number }[] = [];
-          let match;
-
-          // Reset regex
-          printRegex.lastIndex = 0;
-          while ((match = printRegex.exec(setupCode)) !== null) {
-            const text = match[2];
-            if (text) {
-              // Try to find row from preceding setCursor or oledSetCursor
-              const beforeMatch = setupCode.substring(0, match.index);
-              const cursorMatch = beforeMatch.match(/(?:oled)?setCursor\s*\(\s*\d+\s*,\s*(\d+)\s*\)/gi);
-              let row = staticTexts.length; // Default: sequential rows
-              if (cursorMatch && cursorMatch.length > 0) {
-                const lastCursor = cursorMatch[cursorMatch.length - 1];
-                const rowMatch = lastCursor.match(/,\s*(\d+)\s*\)/);
-                if (rowMatch) row = parseInt(rowMatch[1]);
-              }
-              staticTexts.push({ text, row });
-              console.log(`🖥️ OLED: Static text in setup(): "${text}" at row ${row}`);
-            }
-          }
-
-          // 4. Determine scrolling text
-          let scrollingText = scrollTextValue; // Use scrollText variable if found
-
-          if (!scrollingText && loopCode) {
-            // Look for prints with scrollX or similar in loop
-            printRegex.lastIndex = 0;
-            while ((match = printRegex.exec(loopCode)) !== null) {
-              const text = match[2];
-              if (text) {
-                scrollingText = text;
-                console.log(`🖥️ OLED: Scrolling text in loop(): "${text}"`);
-              }
-            }
-          }
-
-          // ═══════════════════════════════════════════════════════════════════
-          // 6. Parse bitmap definitions and drawBitmap calls
-          // ═══════════════════════════════════════════════════════════════════
-          const bitmapDefs = new Map<string, number[]>();
-
-          // Parse PROGMEM array definitions - handles multi-line with 's' flag (dotall)
-          // Format: const unsigned char myBitmap[] PROGMEM = { 0xFF, 0b11111111, ... };
-          const progmemRegex = /(?:const\s+)?(?:unsigned\s+)?(?:char|uint8_t)\s+(\w+)\s*\[\s*(?:\d+)?\s*\]\s*(?:PROGMEM)?\s*=\s*\{([\s\S]*?)\}/gi;
-          let progmemMatch;
-
-          console.log('🖼️ OLED: Searching for PROGMEM arrays in code...');
-
-          while ((progmemMatch = progmemRegex.exec(codeToCheck)) !== null) {
-            const arrayName = progmemMatch[1];
-            const bytesStr = progmemMatch[2];
-
-            console.log(`🖼️ OLED: Found array "${arrayName}" with data: ${bytesStr.substring(0, 50)}...`);
-
-            // Parse the bytes (supports 0xFF, 0b11111111, 255 formats)
-            const bytes: number[] = [];
-            const byteMatches = bytesStr.matchAll(/0x([0-9a-fA-F]+)|0b([01]+)|(\d+)/g);
-            for (const m of byteMatches) {
-              if (m[1]) bytes.push(parseInt(m[1], 16));      // Hex
-              else if (m[2]) bytes.push(parseInt(m[2], 2));  // Binary
-              else if (m[3]) bytes.push(parseInt(m[3], 10)); // Decimal
-            }
-
-            if (bytes.length > 0) {
-              bitmapDefs.set(arrayName, bytes);
-              console.log(`🖥️ OLED: Found bitmap "${arrayName}" with ${bytes.length} bytes`);
-            }
-          }
-
-          // Parse drawBitmap calls: display.drawBitmap(x, y, bitmapName, w, h, color)
-          const drawBitmapRegex = /display\.drawBitmap\s*\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\w+)\s*,\s*(\d+)\s*,\s*(\d+)/gi;
-          let bitmapMatch;
-          let hasBitmaps = false; // Track if any bitmaps were drawn
-          while ((bitmapMatch = drawBitmapRegex.exec(codeToCheck)) !== null) {
-            const x = parseInt(bitmapMatch[1]);
-            const y = parseInt(bitmapMatch[2]);
-            const bitmapName = bitmapMatch[3];
-            const w = parseInt(bitmapMatch[4]);
-            const h = parseInt(bitmapMatch[5]);
-
-            const bitmapData = bitmapDefs.get(bitmapName);
-            if (bitmapData) {
-              console.log(`🖥️ OLED: Drawing bitmap "${bitmapName}" at (${x}, ${y}), size ${w}x${h}`);
-              oledEngine.drawBitmapAll(x, y, bitmapData, w, h);
-              hasBitmaps = true;
-            } else {
-              console.log(`🖥️ OLED: Bitmap "${bitmapName}" not found in PROGMEM arrays`);
-            }
-          }
-
-          // ═══════════════════════════════════════════════════════════════════
-          // 7. Parse graphics drawing calls
-          // ═══════════════════════════════════════════════════════════════════
-          let hasGraphics = false;
-
-          // Parse drawLine: display.drawLine(x0, y0, x1, y1, color)
-          const lineRegex = /display\.drawLine\s*\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/gi;
-          let lineMatch;
-          while ((lineMatch = lineRegex.exec(codeToCheck)) !== null) {
-            const x0 = parseInt(lineMatch[1]);
-            const y0 = parseInt(lineMatch[2]);
-            const x1 = parseInt(lineMatch[3]);
-            const y1 = parseInt(lineMatch[4]);
-            console.log(`🖼️ OLED: Drawing line (${x0},${y0}) to (${x1},${y1})`);
-            oledEngine.drawLineAll(x0, y0, x1, y1);
-            hasGraphics = true;
-          }
-
-          // Parse drawRect: display.drawRect(x, y, w, h, color)
-          const rectRegex = /display\.drawRect\s*\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/gi;
-          let rectMatch;
-          while ((rectMatch = rectRegex.exec(codeToCheck)) !== null) {
-            const x = parseInt(rectMatch[1]);
-            const y = parseInt(rectMatch[2]);
-            const w = parseInt(rectMatch[3]);
-            const h = parseInt(rectMatch[4]);
-            console.log(`🖼️ OLED: Drawing rectangle at (${x},${y}) size ${w}x${h}`);
-            oledEngine.drawRectAll(x, y, w, h);
-            hasGraphics = true;
-          }
-
-          // Parse fillRect: display.fillRect(x, y, w, h, color)
-          const fillRectRegex = /display\.fillRect\s*\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/gi;
-          let fillRectMatch;
-          while ((fillRectMatch = fillRectRegex.exec(codeToCheck)) !== null) {
-            const x = parseInt(fillRectMatch[1]);
-            const y = parseInt(fillRectMatch[2]);
-            const w = parseInt(fillRectMatch[3]);
-            const h = parseInt(fillRectMatch[4]);
-            console.log(`🖼️ OLED: Filling rectangle at (${x},${y}) size ${w}x${h}`);
-            oledEngine.fillRectAll(x, y, w, h);
-            hasGraphics = true;
-          }
-
-          // Parse drawCircle: display.drawCircle(x, y, r, color)
-          const circleRegex = /display\.drawCircle\s*\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/gi;
-          let circleMatch;
-          while ((circleMatch = circleRegex.exec(codeToCheck)) !== null) {
-            const x = parseInt(circleMatch[1]);
-            const y = parseInt(circleMatch[2]);
-            const r = parseInt(circleMatch[3]);
-            console.log(`🖼️ OLED: Drawing circle at (${x},${y}) radius ${r}`);
-            oledEngine.drawCircleAll(x, y, r);
-            hasGraphics = true;
-          }
-
-          // Parse fillCircle: display.fillCircle(x, y, r, color)
-          const fillCircleRegex = /display\.fillCircle\s*\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/gi;
-          let fillCircleMatch;
-          while ((fillCircleMatch = fillCircleRegex.exec(codeToCheck)) !== null) {
-            const x = parseInt(fillCircleMatch[1]);
-            const y = parseInt(fillCircleMatch[2]);
-            const r = parseInt(fillCircleMatch[3]);
-            console.log(`🖼️ OLED: Filling circle at (${x},${y}) radius ${r}`);
-            oledEngine.fillCircleAll(x, y, r);
-            hasGraphics = true;
-          }
-
-          // Parse drawTriangle: display.drawTriangle(x0, y0, x1, y1, x2, y2, color)
-          const triangleRegex = /display\.drawTriangle\s*\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/gi;
-          let triangleMatch;
-          while ((triangleMatch = triangleRegex.exec(codeToCheck)) !== null) {
-            const x0 = parseInt(triangleMatch[1]);
-            const y0 = parseInt(triangleMatch[2]);
-            const x1 = parseInt(triangleMatch[3]);
-            const y1 = parseInt(triangleMatch[4]);
-            const x2 = parseInt(triangleMatch[5]);
-            const y2 = parseInt(triangleMatch[6]);
-            console.log(`🖼️ OLED: Drawing triangle at (${x0},${y0}), (${x1},${y1}), (${x2},${y2})`);
-            oledEngine.drawTriangleAll(x0, y0, x1, y1, x2, y2);
-            hasGraphics = true;
-          }
-
-          // Parse invertDisplay: display.invertDisplay(true/false)
-          const invertRegex = /display\.invertDisplay\s*\(\s*(true|false|1|0)/gi;
-          const invertMatch = invertRegex.exec(codeToCheck);
-          if (invertMatch) {
-            const invert = invertMatch[1] === 'true' || invertMatch[1] === '1';
-            console.log(`🖼️ OLED: Inverting display = ${invert}`);
-            oledEngine.invertDisplayAll(invert);
-          }
-
-          // Parse setRotation: display.setRotation(0/1/2/3)
-          const rotationRegex = /display\.setRotation\s*\(\s*(\d)/gi;
-          const rotationMatch = rotationRegex.exec(codeToCheck);
-          if (rotationMatch) {
-            const rotation = parseInt(rotationMatch[1]) % 4;
-            console.log(`🖼️ OLED: Setting rotation = ${rotation * 90}°`);
-            oledEngine.setRotationAll(rotation);
-          }
-
-          // 8. Display the content (skip if bitmaps/graphics were already drawn)
-
-          if (hasScrollPattern && (scrollingText || staticTexts.length > 0)) {
-            // Complex layout: static + scrolling
-            const allStaticText = staticTexts.map(s => s.text).join('\n');
-            const textToScroll = scrollingText || staticTexts[staticTexts.length - 1]?.text || '';
-
-            console.log(`🖥️ OLED: Mixed layout - Static: "${allStaticText}", Scroll: "${textToScroll}"`);
-
-            // For now, use scrolling text primarily, show static+scroll info
-            if (scrollingText) {
-              // Show static lines + scroll the designated line
-              oledEngine.displayMixedContent(staticTexts, textToScroll, textSize, scrollDirection, scrollDelay);
-            } else {
-              // Fallback: scroll all text
-              oledEngine.displayScrollingText(allStaticText, textSize, scrollDirection, scrollDelay);
-            }
-          } else if (staticTexts.length > 0) {
-            // Only static text
-            const displayText = staticTexts.map(s => s.text).join('\n');
-            console.log(`🖥️ OLED: Displaying static: "${displayText}" in ${textColor}`);
-            oledEngine.displayTextAll(displayText, textSize);
-          } else if (bitmapDefs.size > 0 || hasGraphics) {
-            // Bitmaps or graphics were drawn - don't show test pattern
-            console.log('🖥️ OLED: Graphics/bitmaps drawn, no text to display');
-          } else {
-            console.log('🖥️ OLED: No display content found in code, showing test pattern');
-            oledEngine.showTestPatternAll();
-          }
-        } else {
-          console.log('🖥️ OLED: No code available, showing test pattern');
-          oledEngine.showTestPatternAll();
-        }
-      } else {
-        console.log('🖥️ OLED: No OLEDs registered, skipping display update');
-      }
-    }, 300);
+    // ✅ REVOLUTIONARY FIX:\n    // OLED rendering is now fully handled by TWIEmulator hardware simulation.\n    // It intercepts raw I2C bytes and passes them to OLEDEngine.receiveI2CData(),\n    // completely eliminating the need for regex parsing.\n    \n
+    return () => {
+      // Cleanup: stop all OLED animations when effect re-runs or unmounts
+      oledEngine.stopAllAnimations();
+    };
   }, [isSimulating, placedComponents, compiledCode, currentCode]);
 
   // ═══════════════════════════════════════════════════════════════════
-  // 🦾 SERVO ANIMATION LOOP (Wokwi-style)
+  // 🦾 SERVO ANIMATION LOOP
   // ═══════════════════════════════════════════════════════════════════
   /**
    * ✅ CRITICAL: Servo mechanical animation loop
-   * 
+   *
    * This runs INDEPENDENTLY of the AVR CPU simulation.
    * It updates servo positions smoothly at ~60fps, just like real servos.
-   * 
+   *
    * Why separate from CPU?
    * - CPU runs at 16MHz (millions of cycles/sec)
    * - Servo mechanics are slow (~60°/0.1s)
    * - Visual updates need smooth 60fps animation
    * 
-   * This is exactly how Wokwi does it internally.
+   * The animation reads the current simulated servo state and updates the view.
    */
   useEffect(() => {
     let animationFrameId: number;
@@ -546,7 +539,7 @@ export const SimulationCanvas = () => {
   }, []); // Run once on mount, cleanup on unmount
 
   // ═══════════════════════════════════════════════════════════════════
-  // 🦾 SERVO ANGLE LISTENER (Wokwi-style Event System)
+  // 🦾 SERVO ANGLE LISTENER
   // ═══════════════════════════════════════════════════════════════════
   /**
    * ✅ CRITICAL: Listen for servo angle changes from ServoEngine
@@ -555,7 +548,7 @@ export const SimulationCanvas = () => {
    * the ServoEngine calculates the angle and notifies all listeners.
    * This listener updates the React state, triggering a re-render.
    * 
-   * This is the Wokwi approach: Observer pattern for peripheral state changes.
+   * Peripheral state changes are sent to the matching visual component.
    */
   useEffect(() => {
     const handleServoAngleChange = (instanceId: string, angle: number) => {
@@ -579,6 +572,14 @@ export const SimulationCanvas = () => {
   // ═══════════════════════════════════════════════════════════════════
   // 🔧 UNIVERSAL ARDUINO PIN EXTRACTION HELPER
   // ═══════════════════════════════════════════════════════════════════
+  const getActiveBoardPinId = (startPinId: string, endPinId: string): string | null => {
+    const activeBoard = findStm32Board(placedComponents)
+      ?? placedComponents.find((part) => part.id === "esp32-devkit-v1")
+      ?? placedComponents.find((part) => part.id === "arduino-uno");
+    if (!activeBoard) return null;
+    return [startPinId, endPinId].find((pinId) => pinId.startsWith(activeBoard.instanceId + "-")) ?? null;
+  };
+
   /**
    * Extracts Arduino pin number from a wire pin ID
    * Handles ALL Arduino UNO pin types
@@ -595,10 +596,24 @@ export const SimulationCanvas = () => {
    *   "arduino-uno-123-5v"   → "5V"
    */
   const extractArduinoPinNumber = (pinId: string): string | null => {
-    if (!pinId || !pinId.includes("arduino-uno")) return null;
+    if (!pinId) return null;
+    const activeBoard = placedComponents.find((part) =>
+      (part.id === "arduino-uno" || part.id === "esp32-devkit-v1" || isStm32Board(part.id)) &&
+      pinId.startsWith(part.instanceId + "-"),
+    );
+    if (!activeBoard) return null;
 
     const parts = pinId.split("-");
     const pinLabel = parts[parts.length - 1]; // Last part is always the pin label
+
+    if (isStm32Board(activeBoard.id)) {
+      const stm32Pin = stm32PinNumber(activeBoard.id, pinId.slice(activeBoard.instanceId.length + 1));
+      if (stm32Pin !== undefined) return String(stm32Pin);
+    }
+
+    if (activeBoard.id === "esp32-devkit-v1") {
+      return pinId.slice(activeBoard.instanceId.length + 1).match(/^gpio(\d+)$/i)?.[1] ?? null;
+    }
 
     console.log(`📍 Extracting pin from: ${pinId}`);
     console.log(`   Pin label: ${pinLabel}`);
@@ -632,6 +647,9 @@ export const SimulationCanvas = () => {
       console.log(`   ✅ Power pin: 3.3V`);
       return "3.3V";
     }
+    if (pinLabel === "3v3b" || pinLabel === "swd3v3") return "3.3V";
+    if (pinLabel === "vbat") return "VBAT";
+    if (pinLabel.startsWith("nrst")) return "RESET";
     if (pinLabel === "vin") {
       console.log(`   ✅ Power pin: VIN`);
       return "VIN";
@@ -663,6 +681,33 @@ export const SimulationCanvas = () => {
     return null;
   };
 
+  // The existing sensor engines emit board pin numbers. Keep their input path
+  // board-neutral so several sensors can feed one running sketch at once.
+  const setBoardDigitalInput = (pin: number, high: boolean) => {
+    if (isStm32Target) {
+      stm32RuntimeRef.current?.setDigitalInput(pin, high);
+      return;
+    }
+    if (placedComponents.some((part) => part.id === "esp32-devkit-v1")) {
+      esp32RuntimeRef.current?.setDigitalInput(pin, high);
+      return;
+    }
+    avr8jsEmulator?.setExternalPin(pin, high ? 1 : 0);
+  };
+
+  const setBoardAnalogInput = (pin: number, voltage: number) => {
+    if (isStm32Target) {
+      stm32RuntimeRef.current?.setAnalogInput(pin, voltage * 4095 / 3.3);
+      return;
+    }
+    if (placedComponents.some((part) => part.id === "esp32-devkit-v1")) {
+      // ESP32 ADC input is 12-bit and the modeled input range is 0–3.3 V.
+      esp32RuntimeRef.current?.setAnalogInput(pin, voltage * 4095 / 3.3);
+      return;
+    }
+    avr8jsEmulator?.setAnalogValue(pin, voltage);
+  };
+
   // ═══════════════════════════════════════════════════════════════════
   // 🔍 PIN CONNECTION REGISTRY SYSTEM
   // ═══════════════════════════════════════════════════════════════════
@@ -676,16 +721,18 @@ export const SimulationCanvas = () => {
 
     const connections: PinConnection[] = [];
 
-    // Find Arduino component
-    const arduino = placedComponents.find((c) => c.id.includes("arduino"));
+    // Find the active board
+    const arduino = findStm32Board(placedComponents)
+      ?? placedComponents.find((c) => c.id === "esp32-devkit-v1")
+      ?? placedComponents.find((c) => c.id === "arduino-uno");
     if (!arduino) {
-      console.log("❌ No Arduino found - cannot detect pin connections");
+      console.log("❌ No supported board found - cannot detect pin connections");
       setPinConnections([]);
       return;
     }
 
     // Get all non-Arduino components
-    const components = placedComponents.filter(c => !c.id.includes("arduino"));
+    const components = placedComponents.filter(c => c.category !== "boards");
 
     // For each component, find ALL Arduino pins it connects to (direct or indirect)
     components.forEach((component) => {
@@ -715,11 +762,7 @@ export const SimulationCanvas = () => {
 
         for (const wire of connectedWires) {
           // Check if this wire connects to Arduino
-          const arduinoPinId = wire.startPinId.includes("arduino-uno")
-            ? wire.startPinId
-            : wire.endPinId.includes("arduino-uno")
-              ? wire.endPinId
-              : null;
+          const arduinoPinId = getActiveBoardPinId(wire.startPinId, wire.endPinId);
 
           if (arduinoPinId) {
             const pin = extractArduinoPinNumber(arduinoPinId);
@@ -728,11 +771,14 @@ export const SimulationCanvas = () => {
             }
           } else {
             // Wire connects to another component - add to queue
-            const otherCompId = wire.startPinId.startsWith(currentCompId)
-              ? wire.endPinId.split("-")[0]
-              : wire.startPinId.split("-")[0];
+            const otherPinId = wire.startPinId.startsWith(currentCompId)
+              ? wire.endPinId
+              : wire.startPinId;
+            const otherCompId = placedComponents.find((part) =>
+              otherPinId.startsWith(part.instanceId + "-"),
+            )?.instanceId;
 
-            if (!visited.has(otherCompId)) {
+            if (otherCompId && !visited.has(otherCompId)) {
               queue.push(otherCompId);
             }
           }
@@ -820,11 +866,7 @@ export const SimulationCanvas = () => {
           ? wire.startPinId
           : wire.endPinId;
 
-        const arduinoPinId = wire.startPinId.includes("arduino-uno")
-          ? wire.startPinId
-          : wire.endPinId.includes("arduino-uno")
-            ? wire.endPinId
-            : null;
+        const arduinoPinId = getActiveBoardPinId(wire.startPinId, wire.endPinId);
 
         // Extract LCD pin name (e.g., "rs", "e", "d4", "vss", "vdd")
         const lcdPinName = lcdPinId.split("-").pop();
@@ -941,11 +983,7 @@ export const SimulationCanvas = () => {
           ? wire.startPinId
           : wire.endPinId;
 
-        const arduinoPinId = wire.startPinId.includes("arduino-uno")
-          ? wire.startPinId
-          : wire.endPinId.includes("arduino-uno")
-            ? wire.endPinId
-            : null;
+        const arduinoPinId = getActiveBoardPinId(wire.startPinId, wire.endPinId);
 
         // Extract sensor pin name (e.g., "trig", "echo", "gnd", "vcc")
         const sensorPinName = sensorPinId.split("-").pop();
@@ -1014,6 +1052,700 @@ export const SimulationCanvas = () => {
     });
   };
 
+  // ═══════════════════════════════════════════════════════════════════
+  // 🌡️ DHT11 SENSOR ENGINE INTEGRATION
+  // ═══════════════════════════════════════════════════════════════════
+  /**
+   * Registers DHT11 temperature/humidity sensors with the DHT11 engine
+   * Maps DATA pin to Arduino pin number via wire connections
+   */
+  const registerDHT11Components = () => {
+    console.log("🌡️ Registering DHT11 sensors with engine...");
+
+    const dht11Engine = getDHT11Engine((pin, level) => setBoardDigitalInput(pin, level === 1));
+    const dht11Components = placedComponents.filter(c => c.id.includes("dht11"));
+
+    if (dht11Components.length === 0) {
+      console.log("  No DHT11 sensors found");
+      return;
+    }
+
+    dht11Components.forEach(sensor => {
+      console.log(`🌡️ Processing ${sensor.name} (${sensor.instanceId})`);
+
+      // Find all wires connected to this sensor
+      const sensorWires = wires.filter(wire =>
+        wire.startPinId.startsWith(sensor.instanceId) ||
+        wire.endPinId.startsWith(sensor.instanceId)
+      );
+
+      if (sensorWires.length === 0) {
+        console.log("  No wires connected to sensor");
+        return;
+      }
+
+      // Map sensor pins to Arduino pins
+      let dataPin: number | null = null;
+      let hasGnd = false;
+      let hasVcc = false;
+
+      sensorWires.forEach(wire => {
+        // Determine which end is the sensor
+        const sensorPinId = wire.startPinId.startsWith(sensor.instanceId)
+          ? wire.startPinId
+          : wire.endPinId;
+
+        const arduinoPinId = getActiveBoardPinId(wire.startPinId, wire.endPinId);
+
+        // Extract sensor pin name (e.g., "data", "gnd", "vcc")
+        const sensorPinName = sensorPinId.split("-").pop()?.toLowerCase();
+
+        // Check for power pins
+        if (sensorPinName === 'gnd') {
+          hasGnd = true;
+          console.log(`  ✓ Found GND connection`);
+        }
+        if (sensorPinName === 'vcc') {
+          hasVcc = true;
+          console.log(`  ✓ Found VCC connection`);
+        }
+
+        if (!arduinoPinId) return;
+
+        // Extract Arduino pin number
+        const arduinoPinStr = extractArduinoPinNumber(arduinoPinId);
+        if (!arduinoPinStr) return;
+
+        // Convert Arduino pin string to number
+        const arduinoPinNum = parseInt(arduinoPinStr, 10);
+        if (isNaN(arduinoPinNum)) return;
+
+        // Map DATA pin
+        if (sensorPinName === 'data') {
+          dataPin = arduinoPinNum;
+          console.log(`  Mapped DHT11 DATA → Arduino Pin ${arduinoPinNum}`);
+        }
+      });
+
+      // ⚡ POWER VALIDATION
+      if (!hasGnd || !hasVcc) {
+        const missing = [];
+        if (!hasGnd) missing.push('GND');
+        if (!hasVcc) missing.push('VCC');
+
+        console.error(`\n${'='.repeat(50)}`);
+        console.error(`❌ DHT11 POWER ERROR: ${sensor.name}`);
+        console.error(`   Missing: ${missing.join(' and ')}`);
+        console.error(`   Real sensors cannot work without power!`);
+        console.error(`   Please connect both GND and VCC pins.`);
+        console.error('='.repeat(50) + '\n');
+
+        toast.error(`DHT11 Error: Connect ${missing.join(' and ')} for power`, { duration: 5000 });
+        addDebugLog('error', `DHT11 missing power: ${missing.join(', ')}`);
+        return;
+      }
+
+      // Check if we have required DATA pin
+      if (dataPin === null) {
+        console.warn(`  ⚠️ DHT11 missing DATA pin connection`);
+        console.warn(`  ⚠️ Sensor will not be registered`);
+        return;
+      }
+
+      // Register with DHT11 engine
+      dht11Engine.registerSensor(sensor.instanceId, dataPin);
+
+      // Initialize with stored values or defaults
+      const storedValues = dht11Values[sensor.instanceId];
+      if (storedValues) {
+        dht11Engine.setValues(sensor.instanceId, storedValues.temperature, storedValues.humidity);
+      }
+
+      console.log(`✅ DHT11 sensor registered: DATA=${dataPin}`);
+      addDebugLog('info', `DHT11 registered on pin ${dataPin}`);
+    });
+
+    // Note: DHT11 value change listening is handled in UniversalComponent.tsx
+    // to update the visual display and log to Serial Monitor
+  };
+
+  // Continuous DHT11 logging - simulates the Arduino's loop() with delay(2000)
+  const dht11LogIntervalRef = React.useRef<ReturnType<typeof setInterval> | null>(null);
+
+  React.useEffect(() => {
+    // Clear any existing interval first
+    if (dht11LogIntervalRef.current) {
+      clearInterval(dht11LogIntervalRef.current);
+      dht11LogIntervalRef.current = null;
+    }
+
+    // Only run when simulating
+    if (!isSimulating) {
+      return;
+    }
+
+    // Start continuous logging every 2 seconds (matching delay(2000) in Arduino code)
+    dht11LogIntervalRef.current = setInterval(() => {
+      const dht11Engine = getDHT11Engine();
+      const sensors = dht11Engine.getAllSensors();
+
+      if (sensors.length > 0) {
+        sensors.forEach(sensor => {
+          // Log in Arduino code format: "Humidity: XX%  Temp: YY°C"
+          addDebugLog('sensor', `Humidity: ${sensor.humidity.toFixed(1)}%  Temp: ${sensor.temperature.toFixed(1)}°C`);
+        });
+      }
+    }, 2000);
+
+    console.log('🌡️ DHT11 continuous logging started (every 2 seconds)');
+
+    return () => {
+      if (dht11LogIntervalRef.current) {
+        clearInterval(dht11LogIntervalRef.current);
+        dht11LogIntervalRef.current = null;
+        console.log('🌡️ DHT11 continuous logging stopped');
+      }
+    };
+  }, [isSimulating]); // Only depend on isSimulating, not placedComponents
+
+  // ═══════════════════════════════════════════════════════════════════
+  // 🌡️ DHT22 ENGINE INTEGRATION (HIGH PRECISION)
+  // ═══════════════════════════════════════════════════════════════════
+
+  const registerDHT22Components = () => {
+    console.log("🌡️ Registering DHT22 sensors (High Precision Mode)...");
+
+    const dht22Engine = getDHT22Engine((pin, level) => setBoardDigitalInput(pin, level === 1));
+
+    // Find all DHT22 components
+    const dht22Sensors = placedComponents.filter(c => c.id.includes('dht22'));
+    console.log(`  Found ${dht22Sensors.length} DHT22 sensor(s)`);
+
+    dht22Sensors.forEach(sensor => {
+      console.log(`\n  Processing DHT22: ${sensor.name} (${sensor.instanceId})`);
+
+      // Find wires connected to this sensor
+      const sensorWires = wires.filter(w =>
+        w.startPinId.startsWith(sensor.instanceId) ||
+        w.endPinId.startsWith(sensor.instanceId)
+      );
+
+      if (sensorWires.length === 0) {
+        console.warn(`  ⚠️ No wires connected to DHT22 ${sensor.name}`);
+        return;
+      }
+
+      // Map sensor pins to Arduino pins
+      let dataPin: number | null = null;
+      let hasGnd = false;
+      let hasVcc = false;
+
+      sensorWires.forEach(wire => {
+        const sensorPinId = wire.startPinId.startsWith(sensor.instanceId)
+          ? wire.startPinId
+          : wire.endPinId;
+
+        const arduinoPinId = getActiveBoardPinId(wire.startPinId, wire.endPinId);
+
+        const sensorPinName = sensorPinId.split("-").pop()?.toLowerCase();
+
+        // Check power connections
+        if (sensorPinName === 'gnd') hasGnd = true;
+        if (sensorPinName === 'vcc') hasVcc = true;
+
+        if (!arduinoPinId) return;
+
+        const arduinoPinStr = extractArduinoPinNumber(arduinoPinId);
+        if (!arduinoPinStr) return;
+
+        const arduinoPinNum = parseInt(arduinoPinStr, 10);
+        if (isNaN(arduinoPinNum)) return;
+
+        // Map DATA pin
+        if (sensorPinName === 'data') {
+          dataPin = arduinoPinNum;
+          console.log(`  Mapped DHT22 DATA → Arduino Pin ${arduinoPinNum}`);
+        }
+      });
+
+      // Power validation
+      if (!hasGnd || !hasVcc) {
+        const missing = [];
+        if (!hasGnd) missing.push('GND');
+        if (!hasVcc) missing.push('VCC');
+
+        toast.error(`DHT22 Error: Connect ${missing.join(' and ')} for power`, { duration: 5000 });
+        addDebugLog('error', `DHT22 missing power: ${missing.join(', ')}`);
+        return;
+      }
+
+      if (dataPin === null) {
+        console.warn(`  ⚠️ DHT22 missing DATA pin connection`);
+        return;
+      }
+
+      // Register with DHT22 engine
+      dht22Engine.registerSensor(sensor.instanceId, dataPin);
+
+      // Initialize with stored values or defaults
+      const storedValues = dht22Values[sensor.instanceId];
+      if (storedValues) {
+        dht22Engine.setValues(sensor.instanceId, storedValues.temperature, storedValues.humidity);
+      }
+
+      console.log(`✅ DHT22 sensor registered: DATA=${dataPin}`);
+      addDebugLog('info', `DHT22 (High Precision) registered on pin ${dataPin}`);
+    });
+  };
+
+  // Continuous DHT22 logging - simulates the Arduino's loop() with delay(2000)
+  const dht22LogIntervalRef = React.useRef<ReturnType<typeof setInterval> | null>(null);
+
+  React.useEffect(() => {
+    if (dht22LogIntervalRef.current) {
+      clearInterval(dht22LogIntervalRef.current);
+      dht22LogIntervalRef.current = null;
+    }
+
+    if (!isSimulating) {
+      return;
+    }
+
+    // Start continuous logging every 2 seconds
+    dht22LogIntervalRef.current = setInterval(() => {
+      const dht22Engine = getDHT22Engine();
+      const sensors = dht22Engine.getAllSensors();
+
+      if (sensors.length > 0) {
+        sensors.forEach(sensor => {
+          // Log in Arduino code format with high precision
+          addDebugLog('sensor', `Humidity: ${sensor.humidity.toFixed(1)}%  Temp: ${sensor.temperature.toFixed(1)}°C`);
+        });
+      }
+    }, 2000);
+
+    console.log('🌡️ DHT22 continuous logging started (every 2 seconds)');
+
+    return () => {
+      if (dht22LogIntervalRef.current) {
+        clearInterval(dht22LogIntervalRef.current);
+        dht22LogIntervalRef.current = null;
+        console.log('🌡️ DHT22 continuous logging stopped');
+      }
+    };
+  }, [isSimulating]);
+
+  // ═══════════════════════════════════════════════════════════════════
+  // 🚶 PIR MOTION SENSOR ENGINE INTEGRATION
+  // ═══════════════════════════════════════════════════════════════════
+
+  const registerPIRSensors = () => {
+    console.log("🚶 Registering PIR Motion Sensors...");
+
+    // Connect PIR engine to AVR8js emulator for real digitalRead() support
+    const pirEngine = getPIREngine((pin: number, level: number) => {
+      // This callback is called when PIR motion state changes
+      // It sets the PIN register in AVR8js so digitalRead() returns correct value
+      if (placedComponents.some((part) => part.id === "esp32-devkit-v1" || isStm32Board(part.id))) {
+        setBoardDigitalInput(pin, level === 1);
+      } else if (avr8jsEmulator) {
+        avr8jsEmulator.setExternalPin(pin, level as 0 | 1);
+        console.log(`📡 PIR → AVR8js: Pin ${pin} = ${level ? 'HIGH' : 'LOW'}`);
+      }
+    });
+
+    // Find all PIR sensor components
+    const pirSensors = placedComponents.filter(c => c.id.includes('pir'));
+    console.log(`  Found ${pirSensors.length} PIR sensor(s)`);
+
+    pirSensors.forEach(sensor => {
+      console.log(`\n  Processing PIR: ${sensor.name} (${sensor.instanceId})`);
+
+      // Find wires connected to this sensor
+      const sensorWires = wires.filter(w =>
+        w.startPinId.startsWith(sensor.instanceId) ||
+        w.endPinId.startsWith(sensor.instanceId)
+      );
+
+      if (sensorWires.length === 0) {
+        console.warn(`  ⚠️ No wires connected to PIR ${sensor.name}`);
+        return;
+      }
+
+      // Map sensor pins to Arduino pins
+      let outPin: number | null = null;
+      let hasGnd = false;
+      let hasVcc = false;
+
+      sensorWires.forEach(wire => {
+        const sensorPinId = wire.startPinId.startsWith(sensor.instanceId)
+          ? wire.startPinId
+          : wire.endPinId;
+
+        const arduinoPinId = getActiveBoardPinId(wire.startPinId, wire.endPinId);
+
+        const sensorPinName = sensorPinId.split("-").pop()?.toLowerCase();
+
+        // Check power connections
+        if (sensorPinName === 'gnd') hasGnd = true;
+        if (sensorPinName === 'vcc') hasVcc = true;
+
+        if (!arduinoPinId) return;
+
+        const arduinoPinStr = extractArduinoPinNumber(arduinoPinId);
+        if (!arduinoPinStr) return;
+
+        const arduinoPinNum = parseInt(arduinoPinStr, 10);
+        if (isNaN(arduinoPinNum)) return;
+
+        // Map OUT pin
+        if (sensorPinName === 'out') {
+          outPin = arduinoPinNum;
+          console.log(`  Mapped PIR OUT → Arduino Pin ${arduinoPinNum}`);
+        }
+      });
+
+      // Power validation
+      if (!hasGnd || !hasVcc) {
+        const missing = [];
+        if (!hasGnd) missing.push('GND');
+        if (!hasVcc) missing.push('VCC');
+
+        toast.error(`PIR Error: Connect ${missing.join(' and ')} for power`, { duration: 5000 });
+        addDebugLog('error', `PIR missing power: ${missing.join(', ')}`);
+        return;
+      }
+
+      if (outPin === null) {
+        console.warn(`  ⚠️ PIR missing OUT pin connection`);
+        return;
+      }
+
+      // Register with PIR engine
+      pirEngine.registerSensor(sensor.instanceId, outPin);
+
+      // Initialize with stored values or defaults
+      const storedValues = pirValues[sensor.instanceId];
+      if (storedValues) {
+        pirEngine.setSensitivity(sensor.instanceId, storedValues.sensitivity);
+        pirEngine.setTriggerMode(sensor.instanceId, storedValues.triggerMode);
+      }
+
+      console.log(`✅ PIR sensor registered: OUT=${outPin}`);
+      addDebugLog('info', `PIR Motion Sensor registered on pin ${outPin}`);
+    });
+  };
+
+  // Serial output from AVR8js (captures Serial.println() from compiled Arduino code)
+  // This respects the actual delay() values in the user's code
+  const serialOutputReceived = React.useRef(false);
+  const pirFallbackIntervalRef = React.useRef<ReturnType<typeof setInterval> | null>(null);
+
+  React.useEffect(() => {
+    serialOutputReceived.current = false;
+
+    // Clear any existing fallback interval
+    if (pirFallbackIntervalRef.current) {
+      clearInterval(pirFallbackIntervalRef.current);
+      pirFallbackIntervalRef.current = null;
+    }
+
+    if (!isSimulating) {
+      return;
+    }
+
+    // If AVR8js emulator is available, try to capture Serial output
+    if (avr8jsEmulator) {
+      // Register callback to receive Serial output from compiled code
+      avr8jsEmulator.onSerialOutput((message: string) => {
+        // Log the actual Serial.println() output from the Arduino code
+        serialOutputReceived.current = true;
+        addDebugLog('sensor', message);
+      });
+      console.log('📟 Serial output monitoring connected to AVR8js');
+    }
+
+    // Fallback: If no Serial output received after 3 seconds, show PIR status manually
+    setTimeout(() => {
+      if (!serialOutputReceived.current) {
+        console.log('⚠️ No Serial output detected - enabling PIR fallback logging');
+        // Start fallback PIR monitoring
+        pirFallbackIntervalRef.current = setInterval(() => {
+          const pirEngine = getPIREngine();
+          const sensors = pirEngine.getAllSensors();
+
+          if (sensors.length > 0) {
+            sensors.forEach(sensor => {
+              const currentMotion = sensor.outputState;
+              if (currentMotion) {
+                addDebugLog('sensor', `Motion Detected`);
+              } else {
+                addDebugLog('sensor', `No Motion`);
+              }
+            });
+          }
+        }, 1000);
+      }
+    }, 3000);
+
+    return () => {
+      if (pirFallbackIntervalRef.current) {
+        clearInterval(pirFallbackIntervalRef.current);
+        pirFallbackIntervalRef.current = null;
+      }
+    };
+  }, [isSimulating, avr8jsEmulator]);
+
+  // ═══════════════════════════════════════════════════════════════════
+  // 💨 MQ-2 GAS SENSOR ENGINE INTEGRATION
+  // ═══════════════════════════════════════════════════════════════════
+  /**
+   * Registers MQ-2 gas sensors with the MQ2 engine
+   * Maps AOUT (analog) and DOUT (digital) pins to Arduino pins via wire connections
+   *
+   * Features:
+   * - PPM range: 0 - 100,000 ppm
+   * - Supports: LPG, Smoke, Methane, Hydrogen, Propane, Butane, CO
+   * - Physics-based: PPM → Resistance → Voltage → ADC
+   * - Works with analogRead() and digitalRead()
+   */
+  const registerMQ2Sensors = () => {
+    console.log("💨 Registering MQ-2 Gas Sensors...");
+
+    // Connect MQ2 engine to AVR8js emulator for analog and digital support
+    const mq2Engine = getMQ2Engine(
+      // Callback for analog updates (AOUT pin → analogRead())
+      (pin: number, voltage: number) => {
+        if (placedComponents.some((part) => part.id === "esp32-devkit-v1" || isStm32Board(part.id))) {
+          setBoardAnalogInput(pin, voltage);
+        } else if (avr8jsEmulator) {
+          avr8jsEmulator.setAnalogValue(pin, voltage);
+          console.log(`💨 MQ2 → AVR8js: Analog Pin ${pin} = ${voltage.toFixed(2)}V`);
+        }
+      },
+      // Callback for digital updates (DOUT pin → digitalRead())
+      (pin: number, level: 0 | 1) => {
+        if (placedComponents.some((part) => part.id === "esp32-devkit-v1" || isStm32Board(part.id))) {
+          setBoardDigitalInput(pin, level === 1);
+        } else if (avr8jsEmulator) {
+          avr8jsEmulator.setExternalPin(pin, level);
+          console.log(`💨 MQ2 → AVR8js: Digital Pin ${pin} = ${level ? 'HIGH' : 'LOW'}`);
+        }
+      }
+    );
+
+    // Find all MQ-2 sensor components
+    const mq2Sensors = placedComponents.filter(c =>
+      c.id.toLowerCase().includes('mq2') || c.id.toLowerCase().includes('mq-2')
+    );
+    console.log(`  Found ${mq2Sensors.length} MQ-2 sensor(s)`);
+
+    mq2Sensors.forEach(sensor => {
+      console.log(`\n  Processing MQ-2: ${sensor.name} (${sensor.instanceId})`);
+
+      // Find wires connected to this sensor
+      const sensorWires = wires.filter(w =>
+        w.startPinId.startsWith(sensor.instanceId) ||
+        w.endPinId.startsWith(sensor.instanceId)
+      );
+
+      if (sensorWires.length === 0) {
+        console.warn(`  ⚠️ No wires connected to MQ-2 ${sensor.name}`);
+        return;
+      }
+
+      // Map sensor pins to Arduino pins
+      let aoutPin: number | null = null;
+      let doutPin: number | null = null;
+      let hasGnd = false;
+      let hasVcc = false;
+
+      sensorWires.forEach(wire => {
+        const sensorPinId = wire.startPinId.startsWith(sensor.instanceId)
+          ? wire.startPinId
+          : wire.endPinId;
+
+        const arduinoPinId = getActiveBoardPinId(wire.startPinId, wire.endPinId);
+
+        const sensorPinName = sensorPinId.split("-").pop()?.toLowerCase();
+
+        // Check power connections
+        if (sensorPinName === 'gnd') hasGnd = true;
+        if (sensorPinName === 'vcc') hasVcc = true;
+
+        if (!arduinoPinId) return;
+
+        const arduinoPinStr = extractArduinoPinNumber(arduinoPinId);
+        if (!arduinoPinStr) return;
+
+        // Convert Arduino pin string to number
+        let arduinoPinNum: number;
+        if (arduinoPinStr.startsWith('A')) {
+          // Analog pins: A0=14, A1=15, etc.
+          arduinoPinNum = 14 + parseInt(arduinoPinStr.substring(1), 10);
+        } else {
+          arduinoPinNum = parseInt(arduinoPinStr, 10);
+        }
+        if (isNaN(arduinoPinNum)) return;
+
+        // Map AOUT (analog output) and DOUT (digital output) pins
+        if (sensorPinName === 'aout') {
+          aoutPin = arduinoPinNum;
+          console.log(`  Mapped MQ-2 AOUT → Arduino Pin ${arduinoPinStr}`);
+        }
+        if (sensorPinName === 'dout') {
+          doutPin = arduinoPinNum;
+          console.log(`  Mapped MQ-2 DOUT → Arduino Pin ${arduinoPinNum}`);
+        }
+      });
+
+      // Power validation
+      if (!hasGnd || !hasVcc) {
+        const missing = [];
+        if (!hasGnd) missing.push('GND');
+        if (!hasVcc) missing.push('VCC');
+
+        toast.error(`MQ-2 Error: Connect ${missing.join(' and ')} for power`, { duration: 5000 });
+        addDebugLog('error', `MQ-2 missing power: ${missing.join(', ')}`);
+        return;
+      }
+
+      // At least one output pin must be connected
+      if (aoutPin === null && doutPin === null) {
+        console.warn(`  ⚠️ MQ-2 missing AOUT or DOUT pin connection`);
+        toast.warning('MQ-2: Connect AOUT or DOUT for sensor readings', { duration: 3000 });
+        return;
+      }
+
+      // Register with MQ2 engine
+      mq2Engine.registerSensor(sensor.instanceId, {
+        aout: aoutPin ?? 0,
+        dout: doutPin ?? 0,
+        vcc: 5,  // Power pin (for reference)
+        gnd: 0   // Ground pin (for reference)
+      });
+
+      // Initialize with stored values or defaults
+      const storedValues = mq2Values[sensor.instanceId];
+      if (storedValues) {
+        mq2Engine.setGasPPM(sensor.instanceId, storedValues.ppm);
+        if (storedValues.gasType) {
+          mq2Engine.setGasType(sensor.instanceId, storedValues.gasType);
+        }
+        if (storedValues.threshold) {
+          mq2Engine.setThreshold(sensor.instanceId, storedValues.threshold);
+        }
+      }
+
+      const connectedPins = [];
+      if (aoutPin !== null) connectedPins.push(`AOUT=A${aoutPin - 14}`);
+      if (doutPin !== null) connectedPins.push(`DOUT=D${doutPin}`);
+
+      console.log(`✅ MQ-2 sensor registered: ${connectedPins.join(', ')}`);
+      addDebugLog('info', `MQ-2 Gas Sensor registered (${connectedPins.join(', ')})`);
+    });
+  };
+
+  // Continuous MQ-2 logging - simulates analog readings
+  const mq2LogIntervalRef = React.useRef<ReturnType<typeof setInterval> | null>(null);
+
+  React.useEffect(() => {
+    // Clear any existing interval first
+    if (mq2LogIntervalRef.current) {
+      clearInterval(mq2LogIntervalRef.current);
+      mq2LogIntervalRef.current = null;
+    }
+
+    // Only run when simulating
+    if (!isSimulating) {
+      return;
+    }
+
+    // Start continuous logging every 2 seconds (sensor monitor info only)
+    // NOTE: Real Serial output from Arduino code comes from USART write hook
+    mq2LogIntervalRef.current = setInterval(() => {
+      const mq2Engine = getMQ2Engine();
+      const sensors = mq2Engine.getAllSensors();
+
+      if (sensors.length > 0) {
+        sensors.forEach(sensor => {
+          // Only log if sensor is active and past preheat
+          if (sensor.isActive && !sensor.isPreheat) {
+            // Show sensor status (informational - real Serial comes from USART hook)
+            const levelDesc = MQ2Engine.getGasLevelDescription(sensor.gasPPM);
+            console.log(`📊 MQ-2 Sensor: ${sensor.gasPPM.toFixed(0)} ppm (${levelDesc}) | ADC: ${sensor.adcValue}`);
+          }
+        });
+      }
+    }, 2000);
+
+    console.log('💨 MQ-2 sensor monitoring started (every 2 seconds)');
+
+    return () => {
+      if (mq2LogIntervalRef.current) {
+        clearInterval(mq2LogIntervalRef.current);
+        mq2LogIntervalRef.current = null;
+        console.log('💨 MQ-2 continuous logging stopped');
+      }
+    };
+  }, [isSimulating]);
+
+  // 💡 DYNAMIC PIN STATE UPDATE - Read port states from AVR8js to update LEDs
+  // This enables LEDs to glow/unglow based on conditional digitalWrite() calls
+  const pinStateIntervalRef = React.useRef<ReturnType<typeof setInterval> | null>(null);
+
+  React.useEffect(() => {
+    // Clear any existing interval
+    if (pinStateIntervalRef.current) {
+      clearInterval(pinStateIntervalRef.current);
+      pinStateIntervalRef.current = null;
+    }
+
+    if (!isSimulating || !avr8jsEmulator) {
+      return;
+    }
+
+    // Poll port states every 100ms to update LEDs
+    pinStateIntervalRef.current = setInterval(() => {
+      if (!avr8jsEmulator) return;
+
+      const state = avr8jsEmulator.getState();
+      const newPinStates: Record<string, boolean> = {};
+
+      // Read PORTD (pins 0-7)
+      for (let i = 0; i <= 7; i++) {
+        newPinStates[String(i)] = (state.portD & (1 << i)) !== 0;
+      }
+
+      // Read PORTB (pins 8-13)
+      for (let i = 8; i <= 13; i++) {
+        newPinStates[String(i)] = (state.portB & (1 << (i - 8))) !== 0;
+      }
+
+      // Update state to trigger re-render of LED components
+      setDynamicPinStates(prev => {
+        // Only update if values actually changed
+        const changed = Object.keys(newPinStates).some(key => prev[key] !== newPinStates[key]);
+        if (changed) {
+          console.log('💡 Pin states updated:',
+            Object.entries(newPinStates)
+              .filter(([_, v]) => v)
+              .map(([k]) => `D${k}=HIGH`)
+              .join(', ') || 'all LOW'
+          );
+          return newPinStates;
+        }
+        return prev;
+      });
+    }, 100); // 100ms = 10 updates per second
+
+    return () => {
+      if (pinStateIntervalRef.current) {
+        clearInterval(pinStateIntervalRef.current);
+        pinStateIntervalRef.current = null;
+      }
+    };
+  }, [isSimulating, avr8jsEmulator]);
 
   // ═══════════════════════════════════════════════════════════════════
   // 💧 TURBIDITY ENGINE INTEGRATION
@@ -1036,7 +1768,9 @@ export const SimulationCanvas = () => {
       );
 
       // Push voltage to AVR8js emulator's ADC registers
-      if (avr8jsEmulator) {
+      if (placedComponents.some((part) => part.id === "esp32-devkit-v1" || isStm32Board(part.id))) {
+        setBoardAnalogInput(analogPin, voltage);
+      } else if (avr8jsEmulator) {
         avr8jsEmulator.setAnalogValue(analogPin, voltage);
       } else if (avrEmulator) {
         // Fallback to custom emulator (if implemented)
@@ -1067,8 +1801,7 @@ export const SimulationCanvas = () => {
       const pinMap: Record<string, number> = {};
       sensorWires.forEach(w => {
         const sPin = w.startPinId.startsWith(sensor.instanceId) ? w.startPinId : w.endPinId;
-        const aPin = w.startPinId.includes("arduino-uno") ? w.startPinId :
-          (w.endPinId.includes("arduino-uno") ? w.endPinId : null);
+        const aPin = getActiveBoardPinId(w.startPinId, w.endPinId);
         if (!aPin) return;
 
         const sName = sPin.split("-").pop();
@@ -1157,11 +1890,7 @@ export const SimulationCanvas = () => {
           ? wire.startPinId
           : wire.endPinId;
 
-        const arduinoPinId = wire.startPinId.includes("arduino-uno")
-          ? wire.startPinId
-          : wire.endPinId.includes("arduino-uno")
-            ? wire.endPinId
-            : null;
+        const arduinoPinId = getActiveBoardPinId(wire.startPinId, wire.endPinId);
 
         const servoPinName = servoPinId.split("-").pop();
 
@@ -1207,12 +1936,140 @@ export const SimulationCanvas = () => {
   };
 
   // ═══════════════════════════════════════════════════════════════════
+  // 🔢 SEVEN-SEGMENT DISPLAY ENGINE INTEGRATION
+  // ═══════════════════════════════════════════════════════════════════
+  /**
+   * Registers Seven-Segment displays with the SevenSegment engine
+   * Maps segment pins (a-g, dp) to Arduino pin numbers via wire connections
+   *
+   * Pin Mapping Example:
+   *   a → D2, b → D3, c → D4, d → D5, e → D6, f → D7, g → D8, dp → D9
+   */
+  const registerSevenSegmentComponents = () => {
+    console.log("🔢 Registering Seven-Segment displays with engine...");
+
+    const sevenSegEngine = getSevenSegmentEngine();
+    const segmentComponents = placedComponents.filter(c =>
+      c.id.includes("7segment") || c.id.includes("segment")
+    );
+
+    if (segmentComponents.length === 0) {
+      console.log("  No Seven-Segment displays found");
+      return;
+    }
+
+    segmentComponents.forEach(display => {
+      console.log(`🔢 Processing ${display.name} (${display.instanceId})`);
+
+      // Find all wires connected to this display
+      const displayWires = wires.filter(wire =>
+        wire.startPinId.startsWith(display.instanceId) ||
+        wire.endPinId.startsWith(display.instanceId)
+      );
+
+      if (displayWires.length === 0) {
+        console.log("  No wires connected to display");
+        return;
+      }
+
+      // Build pin mapping
+      const pinMapping: {
+        a?: number; b?: number; c?: number; d?: number;
+        e?: number; f?: number; g?: number; dp?: number;
+        digitEnables?: number[];
+      } = {};
+      const digitEnables: number[] = [];
+
+      displayWires.forEach(wire => {
+        // Get the display pin ID
+        const displayPinId = wire.startPinId.startsWith(display.instanceId)
+          ? wire.startPinId
+          : wire.endPinId;
+
+        // Get the Arduino pin ID
+        const arduinoPinId = getActiveBoardPinId(wire.startPinId, wire.endPinId);
+
+        if (!arduinoPinId) return;
+
+        // Extract pin names
+        const displayPinName = displayPinId.split("-").pop()?.toLowerCase();
+        const arduinoPinStr = extractArduinoPinNumber(arduinoPinId);
+
+        if (!displayPinName || !arduinoPinStr) return;
+
+        const arduinoPinNum = parseInt(arduinoPinStr, 10);
+        if (isNaN(arduinoPinNum)) return;
+
+        // Map segment pins
+        if (['a', 'b', 'c', 'd', 'e', 'f', 'g', 'dp'].includes(displayPinName)) {
+          (pinMapping as any)[displayPinName] = arduinoPinNum;
+          console.log(`  🔢 Mapped segment ${displayPinName.toUpperCase()} → Arduino Pin D${arduinoPinNum}`);
+        }
+
+        // Map digit enable pins (d1, d2, d3, d4)
+        if (displayPinName.match(/^d[1-4]$/)) {
+          const digitIndex = parseInt(displayPinName[1]) - 1;
+          digitEnables[digitIndex] = arduinoPinNum;
+          console.log(`  🔢 Mapped digit enable ${displayPinName.toUpperCase()} → Arduino Pin D${arduinoPinNum}`);
+        }
+      });
+
+      // Determine digit count from component ID
+      let digitCount = 1;
+      if (display.id.includes("4digit")) digitCount = 4;
+      else if (display.id.includes("2digit")) digitCount = 2;
+
+      // Check for minimum required pins (at least some segments)
+      const connectedSegments = ['a', 'b', 'c', 'd', 'e', 'f', 'g'].filter(k =>
+        (pinMapping as any)[k] !== undefined
+      );
+      const segmentCount = connectedSegments.length;
+
+      console.log(`🔢 Connected segments: ${connectedSegments.join(', ')} (${segmentCount} total)`);
+      console.log(`🔢 Pin mapping object:`, pinMapping);
+
+      if (segmentCount === 0) {
+        console.warn(`  ⚠️ No segment pins connected!`);
+        toast.warning(`7-Segment: Connect segment pins (a-g) to Arduino`, { duration: 5000 });
+        return;
+      }
+
+      // Register the display with the engine
+      const displayType = display.props?.displayType || 'common-cathode';
+      const instance = sevenSegEngine.registerInstance(
+        display.instanceId,
+        digitCount,
+        displayType as 'common-cathode' | 'common-anode'
+      );
+
+      // Set pin mapping - use defaults for unconnected pins (set to -1 to ignore)
+      const finalMapping = {
+        a: (pinMapping as any).a ?? -1,
+        b: (pinMapping as any).b ?? -1,
+        c: (pinMapping as any).c ?? -1,
+        d: (pinMapping as any).d ?? -1,
+        e: (pinMapping as any).e ?? -1,
+        f: (pinMapping as any).f ?? -1,
+        g: (pinMapping as any).g ?? -1,
+        dp: (pinMapping as any).dp,
+        digitEnables: digitEnables.length > 0 ? digitEnables : undefined,
+      };
+
+      console.log(`🔢 Setting pin mapping for ${display.instanceId}:`, finalMapping);
+      instance.setPinMapping(finalMapping);
+
+      console.log(`✅ Seven-Segment display registered: ${segmentCount} segment pins, ${digitCount} digit(s), ${displayType}`);
+      addDebugLog('info', `7-Segment display registered with ${segmentCount} pins`);
+    });
+  };
+
+  // ═══════════════════════════════════════════════════════════════════
   // 🖥️ OLED DISPLAY ENGINE INTEGRATION
   // ═══════════════════════════════════════════════════════════════════
   /**
    * Registers OLED displays with the OLED engine
    * Maps I2C pins (SDA, SCL) to Arduino pin numbers via wire connections
-   * 
+   *
    * I2C Pin Mapping for Arduino Uno:
    *   - SDA = A4 = Pin 18
    *   - SCL = A5 = Pin 19
@@ -1257,11 +2114,7 @@ export const SimulationCanvas = () => {
           ? wire.startPinId
           : wire.endPinId;
 
-        const arduinoPinId = wire.startPinId.includes("arduino-uno")
-          ? wire.startPinId
-          : wire.endPinId.includes("arduino-uno")
-            ? wire.endPinId
-            : null;
+        const arduinoPinId = getActiveBoardPinId(wire.startPinId, wire.endPinId);
 
         // Extract OLED pin name (e.g., "sda", "scl", "gnd", "vcc")
         const oledPinName = oledPinId.split("-").pop();
@@ -1340,6 +2193,54 @@ export const SimulationCanvas = () => {
     });
   };
 
+  const clientToCanvasPoint = (clientX: number, clientY: number) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return { x: 0, y: 0 };
+    const rect = canvas.getBoundingClientRect();
+    return {
+      x: (clientX - rect.left + canvas.scrollLeft - canvasOffset.x) / canvasZoom,
+      y: (clientY - rect.top + canvas.scrollTop - canvasOffset.y) / canvasZoom,
+    };
+  };
+
+  const zoomCanvasAtCenter = (direction: -1 | 1) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const nextZoom = Math.min(2, Math.max(0.35, Number((canvasZoom + direction * 0.15).toFixed(2))));
+    const centerX = canvas.scrollLeft + canvas.clientWidth / 2;
+    const centerY = canvas.scrollTop + canvas.clientHeight / 2;
+    const worldX = (centerX - canvasOffset.x) / canvasZoom;
+    const worldY = (centerY - canvasOffset.y) / canvasZoom;
+    setCanvasOffset({ x: centerX - worldX * nextZoom, y: centerY - worldY * nextZoom });
+    setCanvasZoom(nextZoom);
+  };
+
+  const fitCanvasToParts = () => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    if (placedComponents.length === 0) {
+      setCanvasZoom(1);
+      setCanvasOffset({ x: 0, y: 0 });
+      canvas.scrollTo({ left: 0, top: 0, behavior: "smooth" });
+      return;
+    }
+    const left = Math.min(...placedComponents.map((part) => part.x));
+    const top = Math.min(...placedComponents.map((part) => part.y));
+    const right = Math.max(...placedComponents.map((part) => part.x + part.width));
+    const bottom = Math.max(...placedComponents.map((part) => part.y + part.height));
+    const boundsWidth = Math.max(1, right - left);
+    const boundsHeight = Math.max(1, bottom - top);
+    const nextZoom = Math.min(1.5, Math.max(0.35,
+      Math.min((canvas.clientWidth - 72) / boundsWidth, (canvas.clientHeight - 72) / boundsHeight),
+    ));
+    setCanvasZoom(nextZoom);
+    setCanvasOffset({
+      x: (canvas.clientWidth - boundsWidth * nextZoom) / 2 - left * nextZoom,
+      y: (canvas.clientHeight - boundsHeight * nextZoom) / 2 - top * nextZoom,
+    });
+    canvas.scrollTo({ left: 0, top: 0, behavior: "smooth" });
+  };
+
   // Handle adding a component from the library
   const handleAddComponent = (componentId: string) => {
     const componentConfig = COMPONENT_DATA.find((c) => c.id === componentId);
@@ -1348,119 +2249,142 @@ export const SimulationCanvas = () => {
     // Place component in center of visible canvas
     const canvasElement = canvasRef.current;
     const centerX = canvasElement
-      ? canvasElement.scrollLeft +
-      canvasElement.clientWidth / 2 -
-      componentConfig.width / 2
+      ? (canvasElement.scrollLeft + canvasElement.clientWidth / 2 - canvasOffset.x) / canvasZoom - componentConfig.width / 2
       : 100;
     const centerY = canvasElement
-      ? canvasElement.scrollTop +
-      canvasElement.clientHeight / 2 -
-      componentConfig.height / 2
+      ? (canvasElement.scrollTop + canvasElement.clientHeight / 2 - canvasOffset.y) / canvasZoom - componentConfig.height / 2
       : 100;
+    let placementX = centerX;
+    let placementY = centerY;
+    if (placedComponents.length > 0) {
+      const gap = 32;
+      const stepX = Math.max(componentConfig.width + gap, ...placedComponents.map((part) => part.width * 0.75 + gap));
+      const stepY = Math.max(componentConfig.height + gap, ...placedComponents.map((part) => part.height * 0.75 + gap));
+      const offsets: Array<[number, number]> = [[0, 0]];
+      for (let ring = 1; ring <= 12; ring += 1) {
+        offsets.push(
+          [ring, 0], [0, ring], [-ring, 0], [0, -ring],
+          [ring, ring], [-ring, ring], [-ring, -ring], [ring, -ring],
+        );
+      }
+      const fits = (x: number, y: number) => placedComponents.every((part) =>
+        x + componentConfig.width + gap <= part.x || part.x + part.width + gap <= x ||
+        y + componentConfig.height + gap <= part.y || part.y + part.height + gap <= y,
+      );
+      const available = offsets
+        .map(([dx, dy]) => ({ x: centerX + dx * stepX, y: centerY + dy * stepY }))
+        .find((position) => fits(position.x, position.y));
+      if (available) {
+        placementX = available.x;
+        placementY = available.y;
+      }
+    }
 
     const newComponent: PlacedComponent = {
       ...componentConfig,
       instanceId: `${componentId}-${Date.now()}`,
-      x: centerX,
-      y: centerY,
+      x: placementX,
+      y: placementY,
       rotation: 0,
       props: componentConfig.defaultProps || {},
     };
 
-    setPlacedComponents([...placedComponents, newComponent]);
+    const nextParts = [...placedComponents, newComponent];
+    setPlacedComponents(nextParts);
+    localStorage.setItem("arduino-circuit", JSON.stringify({ components: nextParts, wires, code: currentCode, timestamp: Date.now() }));
     toast.success(`${componentConfig.name} added to canvas!`);
+    if (componentId === "soil-moisture") navigate("/environment/soil-moisture");
   };
 
-  // Handle component drag start
-  const handleComponentDragStart = (e: React.DragEvent, instanceId: string) => {
+  // Move components with pointer events so the part follows the cursor instead
+  // of waiting for the browser's native drag ghost to finish.
+  const handleComponentPointerDown = (
+    e: React.PointerEvent<HTMLDivElement>,
+    instanceId: string,
+  ) => {
+    if (e.button !== 0 || !canvasRef.current) return;
+    const component = placedComponents.find((part) => part.instanceId === instanceId);
+    if (!component) return;
+
     e.stopPropagation();
+    const canvas = canvasRef.current;
+    const pointer = clientToCanvasPoint(e.clientX, e.clientY);
+    componentDragRef.current = {
+      instanceId,
+      pointerId: e.pointerId,
+      offsetX: pointer.x - component.x,
+      offsetY: pointer.y - component.y,
+      x: component.x,
+      y: component.y,
+    };
+    pendingDragPointerRef.current = null;
     setDraggingComponent(instanceId);
-    e.dataTransfer.effectAllowed = "move";
-
-    // Store the initial mouse position relative to the component
-    const component = placedComponents.find(
-      (comp) => comp.instanceId === instanceId,
-    );
-    if (component && canvasRef.current) {
-      const rect = canvasRef.current.getBoundingClientRect();
-      const offsetX = e.clientX - rect.left - component.x;
-      const offsetY = e.clientY - rect.top - component.y;
-      e.dataTransfer.setData(
-        "text/plain",
-        JSON.stringify({ offsetX, offsetY, instanceId }),
-      );
-    }
+    inspectPart(instanceId);
   };
 
-  // Handle component drag end
-  const handleComponentDragEnd = (e: React.DragEvent) => {
-    e.stopPropagation();
+  const applyComponentPointerPosition = (pointerId: number, clientX: number, clientY: number) => {
+    const drag = componentDragRef.current;
+    const canvas = canvasRef.current;
+    if (!drag || drag.pointerId !== pointerId || !canvas) return;
 
-    if (!draggingComponent || !canvasRef.current) {
-      setDraggingComponent(null);
-      return;
-    }
+    const pointer = clientToCanvasPoint(clientX, clientY);
+    const nextX = Math.max(0, pointer.x - drag.offsetX);
+    const nextY = Math.max(0, pointer.y - drag.offsetY);
+    const deltaX = nextX - drag.x;
+    const deltaY = nextY - drag.y;
+    if (Math.abs(deltaX) < 0.1 && Math.abs(deltaY) < 0.1) return;
 
-    const rect = canvasRef.current.getBoundingClientRect();
-    let offsetData = { offsetX: 0, offsetY: 0, instanceId: "" };
-
-    try {
-      const dataTransfer = e.dataTransfer.getData("text/plain");
-      if (dataTransfer) {
-        offsetData = JSON.parse(dataTransfer);
-      }
-    } catch (err) {
-      console.error("Error parsing drag offset data:", err);
-    }
-
-    // Get old position before update
-    const oldComponent = placedComponents.find(
-      (comp) => comp.instanceId === draggingComponent
-    );
-    const oldX = oldComponent?.x || 0;
-    const oldY = oldComponent?.y || 0;
-
-    const newX = Math.max(0, e.clientX - rect.left - offsetData.offsetX);
-    const newY = Math.max(0, e.clientY - rect.top - offsetData.offsetY);
-
-    // Calculate movement delta
-    const deltaX = newX - oldX;
-    const deltaY = newY - oldY;
-
+    drag.x = nextX;
+    drag.y = nextY;
     setPlacedComponents((components) =>
-      components.map((comp) =>
-        comp.instanceId === draggingComponent
-          ? { ...comp, x: newX, y: newY }
-          : comp,
+      components.map((part) =>
+        part.instanceId === drag.instanceId ? { ...part, x: nextX, y: nextY } : part,
       ),
     );
-
-    // Update waypoints to move with the component (preserve wire shape)
-    if (deltaX !== 0 || deltaY !== 0) {
-      setWires((currentWires) =>
-        currentWires.map((wire) => {
-          const isConnected =
-            wire.startPinId.startsWith(draggingComponent + '-') ||
-            wire.endPinId.startsWith(draggingComponent + '-');
-
-          if (isConnected && wire.waypoints && wire.waypoints.length > 0) {
-            // Move waypoints by the same delta to preserve wire shape
-            const updatedWaypoints = wire.waypoints.map(wp => ({
-              x: wp.x + deltaX,
-              y: wp.y + deltaY
-            }));
-
-            return { ...wire, waypoints: updatedWaypoints };
-          }
-          return wire;
-        })
-      );
+    const hasConnectedWaypoints = wires.some((wire) =>
+      (wire.startPinId.startsWith(`${drag.instanceId}-`) ||
+        wire.endPinId.startsWith(`${drag.instanceId}-`)) && Boolean(wire.waypoints?.length),
+    );
+    if (hasConnectedWaypoints) {
+      setWires((currentWires) => currentWires.map((wire) => {
+        const connected = wire.startPinId.startsWith(`${drag.instanceId}-`) ||
+          wire.endPinId.startsWith(`${drag.instanceId}-`);
+        if (!connected || !wire.waypoints?.length) return wire;
+        return {
+          ...wire,
+          waypoints: wire.waypoints.map((point) => ({
+            x: point.x + deltaX,
+            y: point.y + deltaY,
+          })),
+        };
+      }));
     }
+  };
 
+  const handleComponentPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = componentDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    pendingDragPointerRef.current = { pointerId: e.pointerId, clientX: e.clientX, clientY: e.clientY };
+    if (dragFrameRef.current !== null) return;
+
+    dragFrameRef.current = requestAnimationFrame(() => {
+      dragFrameRef.current = null;
+      const pending = pendingDragPointerRef.current;
+      pendingDragPointerRef.current = null;
+      if (pending) applyComponentPointerPosition(pending.pointerId, pending.clientX, pending.clientY);
+    });
+  };
+
+  const handleComponentPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = componentDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    if (dragFrameRef.current !== null) cancelAnimationFrame(dragFrameRef.current);
+    dragFrameRef.current = null;
+    pendingDragPointerRef.current = null;
+    applyComponentPointerPosition(e.pointerId, e.clientX, e.clientY);
+    e.stopPropagation();
+    componentDragRef.current = null;
     setDraggingComponent(null);
-
-    // Force update to ensure wires update with the component
-    setForceUpdate((prev) => prev + 1);
   };
 
   // Handle drag over events on canvas
@@ -1486,9 +2410,9 @@ export const SimulationCanvas = () => {
     const componentConfig = COMPONENT_DATA.find((c) => c.id === componentId);
     if (!componentConfig) return;
 
-    const rect = canvasRef.current.getBoundingClientRect();
-    const dropX = e.clientX - rect.left - componentConfig.width / 2;
-    const dropY = e.clientY - rect.top - componentConfig.height / 2;
+    const dropPoint = clientToCanvasPoint(e.clientX, e.clientY);
+    const dropX = dropPoint.x - componentConfig.width / 2;
+    const dropY = dropPoint.y - componentConfig.height / 2;
 
     const newComponent: PlacedComponent = {
       ...componentConfig,
@@ -1506,10 +2430,10 @@ export const SimulationCanvas = () => {
   // Handle mouse movement on canvas
   const handleCanvasMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
     if (canvasRef.current) {
-      const rect = canvasRef.current.getBoundingClientRect();
+      const point = clientToCanvasPoint(e.clientX, e.clientY);
       setMousePos({
-        x: e.clientX - rect.left,
-        y: e.clientY - rect.top,
+        x: point.x,
+        y: point.y,
       });
     }
   };
@@ -1564,135 +2488,38 @@ export const SimulationCanvas = () => {
   };
 
 
-  // ============================================================================
-  // TRUE WOKWI ROUTING - Manhattan with straight lines + stroke-linejoin rounding
-  // ============================================================================
-
-  // Constants for TRUE Wokwi-style routing
-  const PIN_EXIT_DISTANCE = 10;      // Straight exit from pin (10px)
-  const GRID_SIZE = 5;                // Grid snap size (5px)
-  const WIRE_LANE_OFFSET = 10;       // Parallel wire spacing (10px per lane)
-
-  // Helper: Snap coordinate to grid
-  const snapToGrid = (value: number): number => {
-    return Math.round(value / GRID_SIZE) * GRID_SIZE;
-  };
-
-  // Helper: Get direction vector for pin exit
-  const getExitVector = (direction: string): { dx: number; dy: number } => {
-    switch (direction) {
-      case 'top': return { dx: 0, dy: -1 };
-      case 'bottom': return { dx: 0, dy: 1 };
-      case 'left': return { dx: -1, dy: 0 };
-      case 'right': return { dx: 1, dy: 0 };
-      default: return { dx: 0, dy: 1 }; // Default down
-    }
-  };
-
-  // NEW: Create TRUE Wokwi-style Manhattan path (STRAIGHT LINES ONLY)
+  // Route from the true pin coordinates, exiting each pin in its facing direction.
   const createManhattanPath = (wire: Wire): string => {
     const endpoints = getWireEndpoints(wire);
     if (!endpoints) return '';
-
-    // Get pin information with directions
     const startPin = getPinWithDirection(wire.startPinId);
     const endPin = getPinWithDirection(wire.endPinId);
-
     if (!startPin || !endPin) {
-      // Fallback to straight line
       return `M ${endpoints.startX} ${endpoints.startY} L ${endpoints.endX} ${endpoints.endY}`;
     }
-
-    // Grid-snap pin coordinates (CRITICAL for straight wires)
-    const p0 = {
-      x: snapToGrid(startPin.x),
-      y: snapToGrid(startPin.y)
-    };
-
-    const p3 = {
-      x: snapToGrid(endPin.x),
-      y: snapToGrid(endPin.y)
-    };
-
-    // Calculate exit and entry points (straight out from pins)
-    const startVector = getExitVector(startPin.direction);
-    const endVector = getExitVector(endPin.direction);
-
-    const p1 = {
-      x: snapToGrid(p0.x + startVector.dx * PIN_EXIT_DISTANCE),
-      y: snapToGrid(p0.y + startVector.dy * PIN_EXIT_DISTANCE)
-    };
-
-    const p2 = {
-      x: snapToGrid(p3.x + endVector.dx * PIN_EXIT_DISTANCE),
-      y: snapToGrid(p3.y + endVector.dy * PIN_EXIT_DISTANCE)
-    };
-
-    // Build pure Manhattan path (STRAIGHT LINES ONLY - NO BEZIER)
-    let path = `M ${p0.x} ${p0.y}`;
-
-    // Exit straight from start pin
-    path += ` L ${p1.x} ${p1.y}`;
-
-    // Manhattan bridge between exit and entry
-    const segments = calculateManhattanSegments(p1, p2, startPin.direction, endPin.direction);
-    for (const segment of segments) {
-      path += ` L ${snapToGrid(segment.x)} ${snapToGrid(segment.y)}`;
-    }
-
-    // Entry straight to end pin
-    path += ` L ${p2.x} ${p2.y}`;
-    path += ` L ${p3.x} ${p3.y}`;
-
-    return path;
-  };
-
-  // Helper: Calculate Manhattan segments (horizontal then vertical, or vice versa)
-  const calculateManhattanSegments = (
-    start: { x: number; y: number },
-    end: { x: number; y: number },
-    startDir: string,
-    endDir: string
-  ): Array<{ x: number; y: number }> => {
-    const dx = end.x - start.x;
-    const dy = end.y - start.y;
-
-    // Determine routing strategy based on pin directions
-    const startHorizontal = startDir === 'left' || startDir === 'right';
-    const endHorizontal = endDir === 'left' || endDir === 'right';
-
-    // If both pins face horizontally or both vertically, use standard Manhattan
-    if (startHorizontal === endHorizontal) {
-      // Use whichever distance is larger
-      if (Math.abs(dx) >= Math.abs(dy)) {
-        // Horizontal first
-        const midX = start.x + dx / 2;
-        return [
-          { x: midX, y: start.y },
-          { x: midX, y: end.y }
-        ];
-      } else {
-        // Vertical first
-        const midY = start.y + dy / 2;
-        return [
-          { x: start.x, y: midY },
-          { x: end.x, y: midY }
-        ];
-      }
-    }
-
-    // Mixed directions - route based on start pin direction
-    if (startHorizontal) {
-      // Start horizontal, then vertical
-      return [
-        { x: end.x, y: start.y }
-      ];
-    } else {
-      // Start vertical, then horizontal
-      return [
-        { x: start.x, y: end.y }
-      ];
-    }
+    const startComponentId = wire.startPinId.slice(0, wire.startPinId.lastIndexOf("-"));
+    const endComponentId = wire.endPinId.slice(0, wire.endPinId.lastIndexOf("-"));
+    const obstacles = placedComponents
+      .filter(component => component.instanceId !== startComponentId && component.instanceId !== endComponentId)
+      .map(component => ({
+        left: component.x - 14,
+        top: component.y - 14,
+        right: component.x + component.width + 14,
+        bottom: component.y + component.height + 14,
+      }));
+    const directions = ["left", "right", "top", "bottom"] as const;
+    const startDirection = directions.includes(startPin.direction as WireDirection)
+      ? startPin.direction as WireDirection : "right";
+    const endDirection = directions.includes(endPin.direction as WireDirection)
+      ? endPin.direction as WireDirection : "left";
+    const route = routeWire(
+      { x: endpoints.startX, y: endpoints.startY },
+      { x: endpoints.endX, y: endpoints.endY },
+      startDirection,
+      endDirection,
+      obstacles,
+    );
+    return roundedWirePath(route, 9);
   };
 
   // Helper: Get pin coordinates with direction from pinId
@@ -1714,7 +2541,9 @@ export const SimulationCanvas = () => {
     return {
       x: component.x + pin.x,
       y: component.y + pin.y,
-      direction: pin.direction || 'right' // Default to 'right' if not specified
+      direction: pin.direction || inferPinDirection(
+        pin.x, pin.y, component.x, component.y, component.width, component.height
+      )
     };
   };
 
@@ -1724,20 +2553,20 @@ export const SimulationCanvas = () => {
 
     // Power pins - RED
     if (pin.includes('vcc') || pin.includes('5v') || pin.includes('power') || pin.includes('3v3') || pin.includes('vin')) {
-      return '#FF0000';
+      return '#EF4444';
     }
 
     // Ground pins - BLACK
     if (pin.includes('gnd') || pin.includes('ground')) {
-      return '#000000';
+      return '#334155';
     }
 
     // Signal pins - COLORED
-    if (pin.includes('trig')) return '#00FF00'; // GREEN
-    if (pin.includes('echo')) return '#0000FF'; // BLUE
-    if (pin.includes('data')) return '#FFA500'; // ORANGE
-    if (pin.includes('rx')) return '#9C27B0'; // PURPLE
-    if (pin.includes('tx')) return '#FF9800'; // ORANGE
+    if (pin.includes('trig')) return '#22C55E';
+    if (pin.includes('echo')) return '#3B82F6';
+    if (pin.includes('data')) return '#F97316';
+    if (pin.includes('rx')) return '#A855F7';
+    if (pin.includes('tx')) return '#FB923C';
 
     // Default signal - Return null to use wire's default color
     return null;
@@ -1755,16 +2584,16 @@ export const SimulationCanvas = () => {
 
     // For signal wires, use vibrant color palette for visual distinction
     const colorPalette = [
-      '#FF6B6B', // Coral Red
-      '#4ECDC4', // Turquoise
-      '#45B7D1', // Sky Blue
-      '#FFA07A', // Light Salmon
-      '#98D8C8', // Mint
-      '#C7CEEA', // Lavender
-      '#B8E994', // Light Green
-      '#F8B500', // Amber
-      '#A29BFE', // Periwinkle
-      '#FD79A8'  // Pink
+      '#06B6D4', // Cyan
+      '#8B5CF6', // Violet
+      '#F97316', // Orange
+      '#EC4899', // Pink
+      '#22C55E', // Green
+      '#EAB308', // Yellow
+      '#3B82F6', // Blue
+      '#F43F5E', // Rose
+      '#14B8A6', // Teal
+      '#A855F7'  // Purple
     ];
 
     // Cycle through color palette based on wire index
@@ -1772,25 +2601,43 @@ export const SimulationCanvas = () => {
   };
 
   // Create preview path for wire being drawn (MANUAL ROUTING WITH WAYPOINTS)  
+  const orthogonalizePoints = (points: { x: number; y: number }[]) => {
+    if (!points.length) return [];
+    const route = [points[0]];
+    for (const next of points.slice(1)) {
+      const previous = route[route.length - 1];
+      const dx = Math.abs(next.x - previous.x);
+      const dy = Math.abs(next.y - previous.y);
+      if (dx > 0.5 && dy > 0.5) {
+        route.push(dx >= dy
+          ? { x: next.x, y: previous.y }
+          : { x: previous.x, y: next.y });
+      }
+      route.push(next);
+    }
+    return route;
+  };
+
   const createPreviewPath = (): string => {
     if (!drawingWire) return '';
-
-    let path = `M ${drawingWire.startX} ${drawingWire.startY}`;
-
-    // Draw through all existing waypoints
-    for (const waypoint of drawingWire.waypoints) {
-      path += ` L ${waypoint.x} ${waypoint.y}`;
-    }
-
-    // Preview line from last waypoint to current mouse position
-    const lastPoint = drawingWire.waypoints.length > 0
+    const start = { x: drawingWire.startX, y: drawingWire.startY };
+    const pin = getPinWithDirection(drawingWire.startPinId);
+    const directions = ["left", "right", "top", "bottom"] as const;
+    const vectors: Record<WireDirection, { x: number; y: number }> = {
+      left: { x: -1, y: 0 }, right: { x: 1, y: 0 },
+      top: { x: 0, y: -1 }, bottom: { x: 0, y: 1 },
+    };
+    const direction = directions.includes(pin?.direction as WireDirection)
+      ? pin!.direction as WireDirection : "right";
+    const vector = vectors[direction];
+    const exit = { x: start.x + vector.x * 18, y: start.y + vector.y * 18 };
+    const previous = drawingWire.waypoints.length
       ? drawingWire.waypoints[drawingWire.waypoints.length - 1]
-      : { x: drawingWire.startX, y: drawingWire.startY };
-
-    // Direct line to mouse - no auto-snapping
-    path += ` L ${mousePos.x} ${mousePos.y}`;
-
-    return path;
+      : exit;
+    const middle = Math.abs(mousePos.x - previous.x) > Math.abs(mousePos.y - previous.y)
+      ? { x: mousePos.x, y: previous.y }
+      : { x: previous.x, y: mousePos.y };
+    return roundedWirePath(orthogonalizePoints([start, exit, ...drawingWire.waypoints, middle, mousePos]), 9);
   };
 
   // NEW: Create path from waypoints for completed wires (MANUAL ROUTING)
@@ -1798,22 +2645,11 @@ export const SimulationCanvas = () => {
     const endpoints = getWireEndpoints(wire);
     if (!endpoints) return '';
 
-    // If no waypoints, draw straight line
-    if (!wire.waypoints || wire.waypoints.length === 0) {
-      return `M ${endpoints.startX} ${endpoints.startY} L ${endpoints.endX} ${endpoints.endY}`;
-    }
-
-    // Build path through waypoints
-    let path = `M ${endpoints.startX} ${endpoints.startY}`;
-
-    for (const waypoint of wire.waypoints) {
-      path += ` L ${waypoint.x} ${waypoint.y}`;
-    }
-
-    // Final segment to end point
-    path += ` L ${endpoints.endX} ${endpoints.endY}`;
-
-    return path;
+    return roundedWirePath(orthogonalizePoints([
+      { x: endpoints.startX, y: endpoints.startY },
+      ...(wire.waypoints ?? []),
+      { x: endpoints.endX, y: endpoints.endY },
+    ]), 9);
   };
 
   // Handle pin click for wiring
@@ -1867,8 +2703,8 @@ export const SimulationCanvas = () => {
         startPinId: drawingWire.startPinId,
         endPinId: `${component.instanceId}-${pinId}`,
         waypoints: drawingWire.waypoints, // Store waypoints
-        // color: '#4CAF50', // All wires are green
       };
+      newWire.color = getWireColor(newWire, wires.length);
       setWires([...wires, newWire]);
       setDrawingWire(null);
       toast.success(`Wire connected to ${component.name} - ${pinId}`);
@@ -1890,14 +2726,12 @@ export const SimulationCanvas = () => {
 
   // Add waypoint when clicking on canvas (MANUAL ROUTING - NO AUTO-SNAPPING)
   const handleCanvasClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (drawingWire && e.target === e.currentTarget) {
+    if (drawingWire && (e.target === e.currentTarget || (e.target instanceof Element && e.target.hasAttribute("data-canvas-scene")))) {
       if (canvasRef.current) {
-        const rect = canvasRef.current.getBoundingClientRect();
-        const clickX = e.clientX - rect.left;
-        const clickY = e.clientY - rect.top;
+        const point = clientToCanvasPoint(e.clientX, e.clientY);
 
         // Add waypoint EXACTLY at clicked position - no automatic orthogonal constraint
-        const newWaypoint = { x: clickX, y: clickY };
+        const newWaypoint = point;
 
         setDrawingWire({
           ...drawingWire,
@@ -1979,7 +2813,7 @@ export const SimulationCanvas = () => {
         return;
       }
 
-      setPlacedComponents(project.components);
+      setPlacedComponents(normalizePlacedComponents(project.components));
       setWires(project.wires);
       setCurrentCode(project.code);
 
@@ -2064,12 +2898,39 @@ export const SimulationCanvas = () => {
     toast.success("Wire deleted!");
   };
 
-  // Clear entire canvas
+  // Clear the complete circuit while preserving the user's sketch.
   const clearCanvas = () => {
+    if (blinkInterval !== null) {
+      window.clearInterval(blinkInterval);
+      setBlinkInterval(null);
+    }
+    if (emulatorIntervalRef.current !== null) {
+      window.clearInterval(emulatorIntervalRef.current);
+      emulatorIntervalRef.current = null;
+    }
+    avr8jsEmulator?.stop();
+    setIsSimulating(false);
+    setEmulatorRunning(false);
+    setIsCodeUploaded(false);
+    setCompiledCode({});
+    setCurrentBlinkState({});
+    setDynamicPinStates({});
+    setServoAngles({});
     setPlacedComponents([]);
     setWires([]);
     setDrawingWire(null);
-    toast.success("Canvas cleared!");
+    setSelectedComponentId("");
+    setTutorId("");
+    setFocusPins([]);
+    setDraggingComponent(null);
+    componentDragRef.current = null;
+    pendingDragPointerRef.current = null;
+    setEditingWaterChamber(null);
+    setEditingDHT11(null);
+    setEditingDHT22(null);
+    setEditingPIR(null);
+    setEditingMQ2(null);
+    toast.success("Circuit cleared. All parts and wires removed; sketch kept.");
   };
 
   // ═══════════════════════════════════════════════════════════════════
@@ -2149,6 +3010,399 @@ export const SimulationCanvas = () => {
   // Close water chamber editor
   const closeWaterChamberEditor = () => {
     setEditingWaterChamber(null);
+  };
+
+  // ═══════════════════════════════════════════════════════════════════
+  // 🌡️ DHT11 TEMPERATURE/HUMIDITY EDITING
+  // ═══════════════════════════════════════════════════════════════════
+
+  // Open DHT11 sensor editor
+  const handleDHT11DoubleClick = (component: PlacedComponent) => {
+    if (!component.id.includes('dht11')) return;
+
+    setEditingDHT11(component.instanceId);
+
+    // Get current values from DHT11 engine if available
+    const dht11Engine = getDHT11Engine();
+    const sensorState = dht11Engine.getSensorState(component.instanceId);
+
+    if (sensorState) {
+      setDHT11Temperature(sensorState.temperature);
+      setDHT11Humidity(sensorState.humidity);
+    } else {
+      // Use stored values or defaults
+      const stored = dht11Values[component.instanceId];
+      if (stored) {
+        setDHT11Temperature(stored.temperature);
+        setDHT11Humidity(stored.humidity);
+      } else {
+        setDHT11Temperature(25);
+        setDHT11Humidity(50);
+      }
+    }
+
+    toast.info(`Editing DHT11 temperature & humidity`);
+  };
+
+  // Update temperature value
+  const handleDHT11TemperatureChange = (newTemperature: number) => {
+    setDHT11Temperature(newTemperature);
+
+    if (!editingDHT11) return;
+
+    const dht11Engine = getDHT11Engine();
+    dht11Engine.setTemperature(editingDHT11, newTemperature);
+
+    // Update local state for persistence
+    setDHT11Values(prev => ({
+      ...prev,
+      [editingDHT11]: { temperature: newTemperature, humidity: dht11Humidity }
+    }));
+
+    // Log in Arduino code format: "Humidity: XX%  Temp: YY°C"
+    console.log(`🌡️ DHT11 temperature set to ${newTemperature.toFixed(1)}°C`);
+    addDebugLog('sensor', `Humidity: ${dht11Humidity.toFixed(1)}%  Temp: ${newTemperature.toFixed(1)}°C`);
+  };
+
+  // Update humidity value
+  const handleDHT11HumidityChange = (newHumidity: number) => {
+    setDHT11Humidity(newHumidity);
+
+    if (!editingDHT11) return;
+
+    const dht11Engine = getDHT11Engine();
+    dht11Engine.setHumidity(editingDHT11, newHumidity);
+
+    // Update local state for persistence
+    setDHT11Values(prev => ({
+      ...prev,
+      [editingDHT11]: { temperature: dht11Temperature, humidity: newHumidity }
+    }));
+
+    // Log in Arduino code format: "Humidity: XX%  Temp: YY°C"
+    console.log(`💧 DHT11 humidity set to ${newHumidity.toFixed(1)}%`);
+    addDebugLog('sensor', `Humidity: ${newHumidity.toFixed(1)}%  Temp: ${dht11Temperature.toFixed(1)}°C`);
+  };
+
+  // Close DHT11 editor
+  const closeDHT11Editor = () => {
+    setEditingDHT11(null);
+  };
+
+  // ═══════════════════════════════════════════════════════════════════
+  // 🌡️ DHT22 TEMPERATURE/HUMIDITY EDITING (HIGH PRECISION)
+  // ═══════════════════════════════════════════════════════════════════
+
+  // Open DHT22 sensor editor
+  const handleDHT22DoubleClick = (component: PlacedComponent) => {
+    if (!component.id.includes('dht22')) return;
+
+    setEditingDHT22(component.instanceId);
+
+    // Get current values from DHT22 engine if available
+    const dht22Engine = getDHT22Engine();
+    const sensorState = dht22Engine.getSensorState(component.instanceId);
+
+    if (sensorState) {
+      setDHT22Temperature(sensorState.temperature);
+      setDHT22Humidity(sensorState.humidity);
+    } else {
+      // Use stored values or defaults
+      const stored = dht22Values[component.instanceId];
+      if (stored) {
+        setDHT22Temperature(stored.temperature);
+        setDHT22Humidity(stored.humidity);
+      } else {
+        setDHT22Temperature(22);  // Default: 22°C
+        setDHT22Humidity(45);     // Default: 45%
+      }
+    }
+
+    toast.info(`Editing DHT22 (High Precision) sensor`);
+  };
+
+  // Update DHT22 temperature value (-40 to 80°C)
+  const handleDHT22TemperatureChange = (newTemperature: number) => {
+    setDHT22Temperature(newTemperature);
+
+    if (!editingDHT22) return;
+
+    const dht22Engine = getDHT22Engine();
+    dht22Engine.setTemperature(editingDHT22, newTemperature);
+
+    // Update local state for persistence
+    setDHT22Values(prev => ({
+      ...prev,
+      [editingDHT22]: { temperature: newTemperature, humidity: dht22Humidity }
+    }));
+
+    // Log in Arduino code format
+    console.log(`🌡️ DHT22 temperature set to ${newTemperature.toFixed(1)}°C`);
+    addDebugLog('sensor', `Humidity: ${dht22Humidity.toFixed(1)}%  Temp: ${newTemperature.toFixed(1)}°C`);
+  };
+
+  // Update DHT22 humidity value (0 to 100%)
+  const handleDHT22HumidityChange = (newHumidity: number) => {
+    setDHT22Humidity(newHumidity);
+
+    if (!editingDHT22) return;
+
+    const dht22Engine = getDHT22Engine();
+    dht22Engine.setHumidity(editingDHT22, newHumidity);
+
+    // Update local state for persistence
+    setDHT22Values(prev => ({
+      ...prev,
+      [editingDHT22]: { temperature: dht22Temperature, humidity: newHumidity }
+    }));
+
+    // Log in Arduino code format
+    console.log(`💧 DHT22 humidity set to ${newHumidity.toFixed(1)}%`);
+    addDebugLog('sensor', `Humidity: ${newHumidity.toFixed(1)}%  Temp: ${dht22Temperature.toFixed(1)}°C`);
+  };
+
+  // Close DHT22 editor
+  const closeDHT22Editor = () => {
+    setEditingDHT22(null);
+  };
+
+  // ═══════════════════════════════════════════════════════════════════
+  // 🚶 PIR MOTION SENSOR EDITING
+  // ═══════════════════════════════════════════════════════════════════
+
+  // Open PIR sensor editor
+  const handlePIRDoubleClick = (component: PlacedComponent) => {
+    if (!component.id.includes('pir')) return;
+
+    setEditingPIR(component.instanceId);
+
+    // Get current values from PIR engine if available
+    const pirEngine = getPIREngine();
+    const sensorState = pirEngine.getSensorState(component.instanceId);
+
+    if (sensorState) {
+      setPirMotionLevel(sensorState.motionDetected ? 100 : 0);
+      setPirTriggerMode(sensorState.triggerMode);
+      setPirSensitivity(sensorState.sensitivity);
+    } else {
+      // Use stored values or defaults
+      const stored = pirValues[component.instanceId];
+      if (stored) {
+        setPirMotionLevel(stored.motionLevel);
+        setPirTriggerMode(stored.triggerMode);
+        setPirSensitivity(stored.sensitivity);
+      } else {
+        setPirMotionLevel(0);
+        setPirTriggerMode('human');
+        setPirSensitivity(70);
+      }
+    }
+
+    toast.info(`Editing PIR Motion Sensor`);
+  };
+
+  // Update PIR motion level (0-100)
+  const handlePIRMotionChange = (newLevel: number) => {
+    setPirMotionLevel(newLevel);
+
+    if (!editingPIR) return;
+
+    const pirEngine = getPIREngine();
+    pirEngine.setMotionLevel(editingPIR, newLevel);
+
+    // Update local state for persistence
+    setPirValues(prev => ({
+      ...prev,
+      [editingPIR]: { motionLevel: newLevel, triggerMode: pirTriggerMode, sensitivity: pirSensitivity }
+    }));
+
+    // Directly update AVR8js emulator PIN register (failsafe)
+    const threshold = 100 - pirSensitivity;
+    const detected = newLevel >= threshold;
+    const outPin = pirEngine.getOutPin(editingPIR);
+
+    if (outPin !== undefined) {
+      setBoardDigitalInput(outPin, detected);
+      console.log(`📡 PIR direct → AVR8js: Pin ${outPin} = ${detected ? 'HIGH' : 'LOW'}`);
+    }
+
+    // Log motion detection
+    console.log(`🚶 PIR motion level: ${newLevel}% (detected: ${detected})`);
+    if (detected) {
+      addDebugLog('sensor', `PIR: Motion Detected!`);
+    }
+  };
+
+  // Trigger motion (button press)
+  const handlePIRTrigger = () => {
+    if (!editingPIR) return;
+
+    const pirEngine = getPIREngine();
+    pirEngine.triggerMotion(editingPIR);
+    setPirMotionLevel(100);
+
+    console.log(`🚶 PIR motion triggered manually`);
+    addDebugLog('sensor', `PIR: Motion Triggered!`);
+  };
+
+  // Update PIR trigger mode (human/animal)
+  const handlePIRModeChange = (mode: 'human' | 'animal') => {
+    setPirTriggerMode(mode);
+
+    if (!editingPIR) return;
+
+    const pirEngine = getPIREngine();
+    pirEngine.setTriggerMode(editingPIR, mode);
+
+    // Update sensitivity based on mode preset
+    const newSensitivity = mode === 'human' ? 70 : 85;
+    setPirSensitivity(newSensitivity);
+    pirEngine.setSensitivity(editingPIR, newSensitivity);
+
+    // Update local state for persistence
+    setPirValues(prev => ({
+      ...prev,
+      [editingPIR]: { motionLevel: pirMotionLevel, triggerMode: mode, sensitivity: newSensitivity }
+    }));
+
+    console.log(`🚶 PIR mode set to ${mode} (sensitivity: ${newSensitivity}%)`);
+    addDebugLog('info', `PIR Mode: ${mode === 'human' ? '👤 Human' : '🐕 Animal'}`);
+  };
+
+  // Update PIR sensitivity
+  const handlePIRSensitivityChange = (sensitivity: number) => {
+    setPirSensitivity(sensitivity);
+
+    if (!editingPIR) return;
+
+    const pirEngine = getPIREngine();
+    pirEngine.setSensitivity(editingPIR, sensitivity);
+
+    // Update local state for persistence
+    setPirValues(prev => ({
+      ...prev,
+      [editingPIR]: { motionLevel: pirMotionLevel, triggerMode: pirTriggerMode, sensitivity }
+    }));
+
+    console.log(`📊 PIR sensitivity set to ${sensitivity}%`);
+  };
+
+  // Close PIR editor
+  const closePIREditor = () => {
+    setEditingPIR(null);
+  };
+
+  // ═══════════════════════════════════════════════════════════════════
+  // 💨 MQ-2 GAS SENSOR EDITING
+  // ═══════════════════════════════════════════════════════════════════
+
+  // Open MQ2 sensor editor
+  const handleMQ2DoubleClick = (component: PlacedComponent) => {
+    if (!component.id.toLowerCase().includes('mq2') && !component.id.toLowerCase().includes('mq-2')) return;
+
+    setEditingMQ2(component.instanceId);
+
+    // Get current values from MQ2 engine if available
+    const mq2Engine = getMQ2Engine();
+    const sensorState = mq2Engine.getSensorState(component.instanceId);
+
+    if (sensorState) {
+      setMQ2GasPPM(sensorState.gasPPM);
+      setMQ2GasType(sensorState.gasType);
+      setMQ2Threshold(sensorState.threshold);
+    } else {
+      // Use stored values or defaults
+      const stored = mq2Values[component.instanceId];
+      if (stored) {
+        setMQ2GasPPM(stored.ppm);
+        setMQ2GasType(stored.gasType);
+        setMQ2Threshold(stored.threshold);
+      } else {
+        setMQ2GasPPM(0);           // Default: clean air
+        setMQ2GasType('lpg');      // Default: LPG
+        setMQ2Threshold(1000);     // Default: 1000 ppm
+      }
+    }
+
+    toast.info(`Editing MQ-2 Gas Sensor`);
+  };
+
+  // Update MQ2 gas level (0-100,000 ppm)
+  const handleMQ2GasPPMChange = (newPPM: number) => {
+    setMQ2GasPPM(newPPM);
+
+    if (!editingMQ2) return;
+
+    const mq2Engine = getMQ2Engine();
+    mq2Engine.setGasPPM(editingMQ2, newPPM);
+
+    // ✅ CRITICAL: Directly push analog value to AVR8js emulator
+    // This ensures analogRead() in the Arduino sketch gets the updated value
+    const sensorState = mq2Engine.getSensorState(editingMQ2);
+    if (sensorState && sensorState.pins.aout > 0) {
+      // Push the calculated voltage to the emulator's ADC
+      setBoardAnalogInput(sensorState.pins.aout, sensorState.analogVoltage);
+      console.log(`💨 MQ2 → board input ${sensorState.pins.aout} = ${sensorState.analogVoltage.toFixed(2)}V (ADC: ${sensorState.adcValue})`);
+
+      // Also push digital output if DOUT is connected
+      if (sensorState.pins.dout > 0) {
+        setBoardDigitalInput(sensorState.pins.dout, sensorState.digitalOutput);
+      }
+    }
+
+    // Update local state for persistence
+    setMQ2Values(prev => ({
+      ...prev,
+      [editingMQ2]: { ppm: newPPM, gasType: mq2GasType, threshold: mq2Threshold }
+    }));
+
+    // Get level description for logging
+    const levelDesc = MQ2Engine.getGasLevelDescription(newPPM);
+    console.log(`💨 MQ-2 gas level set to ${newPPM} ppm (${levelDesc})`);
+    addDebugLog('sensor', `MQ-2: ${newPPM.toFixed(0)} ppm (${levelDesc})`);
+  };
+
+  // Update MQ2 gas type
+  const handleMQ2GasTypeChange = (newGasType: GasType) => {
+    setMQ2GasType(newGasType);
+
+    if (!editingMQ2) return;
+
+    const mq2Engine = getMQ2Engine();
+    mq2Engine.setGasType(editingMQ2, newGasType);
+
+    // Update local state for persistence
+    setMQ2Values(prev => ({
+      ...prev,
+      [editingMQ2]: { ppm: mq2GasPPM, gasType: newGasType, threshold: mq2Threshold }
+    }));
+
+    const gasName = MQ2Engine.getGasTypeName(newGasType);
+    console.log(`💨 MQ-2 gas type set to ${gasName}`);
+    addDebugLog('info', `MQ-2 Gas Type: ${gasName}`);
+  };
+
+  // Update MQ2 digital threshold
+  const handleMQ2ThresholdChange = (newThreshold: number) => {
+    setMQ2Threshold(newThreshold);
+
+    if (!editingMQ2) return;
+
+    const mq2Engine = getMQ2Engine();
+    mq2Engine.setThreshold(editingMQ2, newThreshold);
+
+    // Update local state for persistence
+    setMQ2Values(prev => ({
+      ...prev,
+      [editingMQ2]: { ppm: mq2GasPPM, gasType: mq2GasType, threshold: newThreshold }
+    }));
+
+    console.log(`💨 MQ-2 threshold set to ${newThreshold} ppm`);
+  };
+
+  // Close MQ2 editor
+  const closeMQ2Editor = () => {
+    setEditingMQ2(null);
   };
 
   // Update circuit state based on connections
@@ -2282,8 +3536,35 @@ export const SimulationCanvas = () => {
     setForceUpdate((prev) => prev + 1);
   };
 
-  // Toggle simulation - Simple and forgiving like Wokwi
-  const toggleSimulation = () => {
+  // Toggle the active board runtime.
+  const toggleSimulation = async () => {
+    if (isEsp32Target || isStm32Target) {
+      const targetName = isStm32Target ? (activeStm32Profile?.name ?? "STM32") : "ESP32";
+      if (isSimulating) {
+        if (isStm32Target) stm32RuntimeRef.current?.stop();
+        else esp32RuntimeRef.current?.stop();
+        esp32RuntimeRef.current = null;
+        stm32RuntimeRef.current = null;
+        setIsSimulating(false);
+        setIsCodeUploaded(false);
+        setPlacedComponents((parts) => parts.map((part) =>
+          part.id.includes("button") ? { ...part, props: { ...part.props, isPressed: false } } : part,
+        ));
+        addDebugLog("info", `${targetName} source runtime stopped.`);
+        toast.info(`${targetName} simulation stopped.`);
+        return;
+      }
+      if (esp32RunInProgress) return;
+      if (!currentCode.trim()) {
+        setActivePanel("code");
+        toast.info(`Open the Code panel and add a sketch for ${targetName} before running the circuit.`);
+        return;
+      }
+      setActivePanel("code");
+      setEsp32RunRequestId((requestId) => requestId + 1);
+      return;
+    }
+
     console.log('🎮 toggleSimulation called, isCodeUploaded:', isCodeUploaded);
     if (!isSimulating) {
       // Just check if there's any code at all
@@ -2301,21 +3582,7 @@ export const SimulationCanvas = () => {
       // Initialize ultrasonic engine
       const ultrasonicEngine = getUltrasonicEngine();
 
-      // Register HC-SR04 sensors
-      const sensors = placedComponents.filter(c =>
-        c.id.toLowerCase().includes('hc-sr04') ||
-        c.id.toLowerCase().includes('ultrasonic')
-      );
-
-      if (sensors.length > 0) {
-        sensors.forEach(sensor => {
-          // For now, use default pins (will be improved with actual wire detection)
-          // TRIG = pin 9, ECHO = pin 3 (from your code)
-          ultrasonicEngine.registerSensor(sensor.instanceId, 9, 3);
-          ultrasonicEngine.setDistance(sensor.instanceId, 20); // Start at 20cm
-          addDebugLog('info', `HC-SR04 sensor registered (TRIG=9, ECHO=3)`);
-        });
-      }
+      registerUltrasonicComponents();
 
       // Register LCD components with engine
       registerLCDComponents();
@@ -2325,44 +3592,25 @@ export const SimulationCanvas = () => {
       registerOLEDComponents();
       addDebugLog('info', 'OLED components registered with engine');
 
-      // Show test pattern on OLED as fallback (ensures display works even without I2C data)
-      const oledComponents = placedComponents.filter(c => c.id.includes("oled"));
-      // Show OLED content based on parsed code
-      if (oledComponents.length > 0 && compiledCode?.code) {
-        console.log('🖥️ OLED: Parsing display.print() from uploaded code...');
+      // Register Seven-Segment displays with engine
+      registerSevenSegmentComponents();
+      addDebugLog('info', '7-Segment displays registered with engine');
 
-        // Parse display.print() or display.println() calls from the code
-        const printRegex = /display\.(print|println)\s*\(\s*["']([^"']*?)["']\s*\)/gi;
-        const oledTexts: string[] = [];
-        let match;
+      // Register DHT11 temperature/humidity sensors with engine
+      registerDHT11Components();
+      addDebugLog('info', 'DHT11 sensors registered with engine');
 
-        while ((match = printRegex.exec(compiledCode.code)) !== null) {
-          const text = match[2];
-          if (text) {
-            oledTexts.push(text);
-            console.log(`🖥️ OLED: Found display.print("${text}")`);
-          }
-        }
+      // Register DHT22 (High Precision) temperature/humidity sensors with engine
+      registerDHT22Components();
+      addDebugLog('info', 'DHT22 (High Precision) sensors registered with engine');
 
-        setTimeout(() => {
-          const oledEngine = getOLEDEngine();
-          if (oledEngine.hasOLEDs()) {
-            if (oledTexts.length > 0) {
-              // Join all print statements with newlines and display
-              const displayText = oledTexts.join('\n');
-              console.log(`🖥️ OLED: Displaying: "${displayText}"`);
-              oledEngine.displayTextAll(displayText, 1);
-            } else {
-              // Fallback to test pattern if no print statements found
-              console.log('🖥️ OLED: No display.print() found, showing fallback');
-              oledEngine.showTestPatternAll();
-            }
-            console.log('🖥️ OLED: Content displayed!');
-          } else {
-            console.warn('🖥️ OLED: No OLEDs registered with engine yet');
-          }
-        }, 200);
-      }
+      // Register PIR Motion Sensors with engine
+      registerPIRSensors();
+      addDebugLog('info', 'PIR Motion Sensors registered with engine');
+
+      // Register MQ-2 Gas Sensors with engine
+      registerMQ2Sensors();
+      addDebugLog('info', 'MQ-2 Gas Sensors registered with engine');
 
       // Update LCD component props with compiled text (only when simulation starts)
       if (compiledCode?.hasLCD && compiledCode?.lcdText) {
@@ -2423,11 +3671,8 @@ export const SimulationCanvas = () => {
                 : wire.endPinId;
               const lcdPinName = lcdPinId.split("-").pop();
 
-              const arduinoPinId = wire.startPinId.includes("arduino-uno")
-                ? wire.startPinId
-                : wire.endPinId;
-
-              if (!arduinoPinId || !arduinoPinId.includes("arduino-uno")) return;
+              const arduinoPinId = getActiveBoardPinId(wire.startPinId, wire.endPinId);
+              if (!arduinoPinId) return;
 
               const arduinoPinStr = extractArduinoPinNumber(arduinoPinId);
               const arduinoPinNum = parseInt(arduinoPinStr, 10);
@@ -2510,6 +3755,7 @@ export const SimulationCanvas = () => {
       console.log(`📋 All delays found in code:`, compiledCode.delays);
 
       // REAL-TIME BLINKING SYSTEM - Uses actual Arduino delay() values
+      if (avr8jsEmulator) return;
       const interval = setInterval(() => {
         // Update circuit state and sensor readings every cycle
         updateCircuitState();
@@ -2552,10 +3798,24 @@ export const SimulationCanvas = () => {
               console.log(
                 `⚡ Pin ${pin}: ${newBlinkState[pinStr] ? "HIGH" : "LOW"} (${actualDelay}ms timing)`,
               );
+
+              // 🔢 Route pin changes to Seven-Segment engine
+              getSevenSegmentEngine().onPinChange(pin, newBlinkState[pinStr] ? 1 : 0);
             }
           }
 
           setCurrentBlinkState(newBlinkState);
+        }
+
+        // 🔢 Also update seven-segment from compiledCode.pinStates (for AVR8js mode)
+        if (compiledCode.pinStates) {
+          const sevenSegEngine = getSevenSegmentEngine();
+          for (const [pinStr, value] of Object.entries(compiledCode.pinStates)) {
+            const pin = parseInt(pinStr);
+            if (!isNaN(pin)) {
+              sevenSegEngine.onPinChange(pin, value as 0 | 1);
+            }
+          }
         }
 
         updateCircuitState();
@@ -2666,17 +3926,52 @@ export const SimulationCanvas = () => {
   /**
    * Executes Arduino code using real compilation and AVR emulation
    */
-  const executeCodeWithCompiler = async (code: string): Promise<boolean> => {
+  const executeCodeWithCompiler = async (code: string, run: boolean): Promise<boolean> => {
+    setCompilerOutput("");
+    setSimulationScreenshot(null);
+    const isEsp32Target = placedComponents.some((part) => part.id === "esp32-devkit-v1");
+    const selectedStm32Board = findStm32Board(placedComponents);
+    const stm32Profile = getStm32BoardProfile(selectedStm32Board?.id);
+    const isStm32Target = Boolean(stm32Profile);
+    const targetBoard = stm32Profile?.fqbn ?? (isEsp32Target ? "esp32:esp32:esp32" : "arduino:avr:uno");
+    if (isEsp32Target || isStm32Target) {
+      esp32RuntimeRef.current?.stop();
+      stm32RuntimeRef.current?.stop();
+      esp32RuntimeRef.current = null;
+      stm32RuntimeRef.current = null;
+      setIsSimulating(false);
+      setIsCodeUploaded(false);
+    }
     try {
+      let codeToCompile = code;
+      if (isStm32Target && isStm32CubeHalSketch(code)) {
+        const compatibleLcdSketch = selectedStm32Board
+          ? createWiredStm32LcdSketch(selectedStm32Board, placedComponents, wires)
+          : undefined;
+        if (!compatibleLcdSketch) {
+          const message = "This sketch uses STM32Cube HAL (main.h / HAL_I2C), but the selected target is STM32duino Arduino. The current circuit does not have a complete direct-wired 16x2 LCD pin map to convert safely. Use STM32duino C++ for this target, or generate a new LCD design so its code matches the circuit.";
+          setCompilerOutput(message);
+          addDebugLog("error", message);
+          toast.error(message, { duration: 10000 });
+          setIsCodeUploaded(false);
+          return false;
+        }
+        codeToCompile = compatibleLcdSketch;
+        setCurrentCode(compatibleLcdSketch);
+        setCompiledCode({});
+        addDebugLog("warning", "Converted the incompatible STM32Cube HAL/I2C sketch into STM32duino code that matches the wired parallel LCD pins.");
+        toast.info("Replaced the HAL/I2C sketch with STM32duino code matching the wired parallel LCD.", { duration: 7000 });
+      }
       console.log('⚙️ --- COMPILATION START ---');
-      console.log('📋 Using:', useAVR8js ? 'AVR8.js (Real AVR Emulation)' : 'Custom Emulator');
-      addDebugLog('info', 'Compiling with Arduino CLI...');
+      const targetName = stm32Profile?.name ?? (isEsp32Target ? "ESP32 DevKit V1" : "Arduino UNO");
+      console.log('📋 Using:', isStm32Target ? 'STM32duino Arduino core' : isEsp32Target ? 'ESP32 Arduino core' : useAVR8js ? 'AVR8.js (Real AVR Emulation)' : 'Custom Emulator');
+      addDebugLog('info', `Compiling for ${targetName} with Arduino CLI...`);
 
       console.log('🌐 Fetching from backend: http://localhost:3001/api/compile');
       const response = await fetch('http://localhost:3001/api/compile', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code, board: 'arduino:avr:uno' })
+        body: JSON.stringify({ code: codeToCompile, board: targetBoard })
       });
 
       console.log('📡 Backend response status:', response.status, response.statusText);
@@ -2696,7 +3991,10 @@ export const SimulationCanvas = () => {
         console.error('❌ Full result object:', JSON.stringify(result, null, 2));
 
         // Show detailed error message to user
-        const errorMsg = result.errors?.join('\n') || result.error || 'Unknown compilation error';
+        const errorMsg = (Array.isArray(result.errors) ? result.errors.join('\n') : result.errors)
+          || result.error
+          || 'Unknown compilation error';
+        setCompilerOutput(errorMsg);
         addDebugLog('error', `Compilation failed: ${errorMsg}`);
 
         // Show toast with actual error
@@ -2711,10 +4009,151 @@ export const SimulationCanvas = () => {
       console.log('✅ Compilation successful!');
       addDebugLog('info', 'Compilation successful!');
 
+      if (isStm32Target && !run) {
+        const firmwareSize = Number(result.metadata?.firmwareSize) || 0;
+        const firmwareFormat = result.firmwareFormat || "STM32 firmware image";
+        const buildSummary = `${targetName} firmware compiled${firmwareSize ? ` (${Math.ceil(firmwareSize / 1024)} KB ${firmwareFormat})` : ` (${firmwareFormat})`}.`;
+        setCompiledCode({ code: codeToCompile, pinStates: {} });
+        setDynamicPinStates({});
+        setCompilerOutput(buildSummary);
+        setIsCodeUploaded(false);
+        setIsSimulating(false);
+        addDebugLog('success', buildSummary);
+        toast.success('STM32 firmware compiled successfully.');
+        return true;
+      }
+
+      if (isEsp32Target || isStm32Target) {
+        const firmwareSize = result.metadata?.firmwareSize;
+        const pinVariableMap = Object.fromEntries(
+          [
+            ...[...codeToCompile.matchAll(/(?:const\s+)?(?:int|long|short|byte|uint8_t|uint16_t|uint32_t)\s+(\w+)\s*=\s*(\d+)/g)],
+            ...[...codeToCompile.matchAll(/^\s*#define\s+(\w+)\s+(\d+)\s*$/gm)],
+          ]
+            .map((match) => [match[1], match[2]]),
+        ) as Record<string, string>;
+        const runtimeBoardName = stm32Profile?.name ?? "ESP32";
+        const buildSummary = runtimeBoardName + " firmware compiled" + (firmwareSize ? " (" + Math.ceil(firmwareSize / 1024) + " KB)" : ".");
+        setCompiledCode({ code: codeToCompile, pinStates: {}, pinVariableMap });
+        setDynamicPinStates({});
+        setCompilerOutput(buildSummary);
+        addDebugLog('success', buildSummary);
+
+        if (!run) {
+          setIsCodeUploaded(false);
+          setIsSimulating(false);
+          toast.success(runtimeBoardName + ' firmware compiled successfully.');
+          return true;
+        }
+
+        esp32RuntimeRef.current?.stop();
+        stm32RuntimeRef.current?.stop();
+        const runtime = isStm32Target && stm32Profile
+          ? new Stm32SketchRuntime(stm32Profile)
+          : new Esp32SketchRuntime();
+        if (isStm32Target) stm32RuntimeRef.current = runtime as Stm32SketchRuntime;
+        else esp32RuntimeRef.current = runtime as Esp32SketchRuntime;
+        setIsCodeUploaded(true);
+        setIsSimulating(true);
+        addDebugLog('info', `Starting the built-in ${runtimeBoardName} source runtime (GPIO, delay, and Serial subset).`);
+        registerLCDComponents();
+        registerOLEDComponents();
+        registerUltrasonicComponents();
+        registerTurbidityProbes();
+        registerServoComponents();
+        registerSevenSegmentComponents();
+        registerDHT11Components();
+        registerDHT22Components();
+        registerPIRSensors();
+        registerMQ2Sensors();
+        try {
+          await runtime.start(codeToCompile, {
+            onGPIO: (pin, high) => {
+              const level = high ? 1 : 0;
+              setDynamicPinStates((previous) => previous[String(pin)] === high
+                ? previous
+                : { ...previous, [String(pin)]: high });
+              setCompiledCode((previous) => ({
+                ...previous,
+                pinStates: { ...previous.pinStates, [String(pin)]: level },
+              }));
+              updateTrafficSignalPin(pin, level);
+              const timestampMicros = Math.round(performance.now() * 1000);
+              getLCDEngine().onPinChange(pin, level, timestampMicros);
+              getOLEDEngine().onPinChange(pin, level);
+              getUltrasonicEngine().onPinChange(pin, level, timestampMicros);
+              getTurbidityEngine().onPinChange(pin, level, timestampMicros);
+              getDHT11Engine((sensorPin, sensorLevel) => runtime.setDigitalInput(sensorPin, sensorLevel === 1))
+                .onPinChange(pin, level, timestampMicros);
+              getDHT22Engine((sensorPin, sensorLevel) => runtime.setDigitalInput(sensorPin, sensorLevel === 1));
+              getServoEngine().onPinChange(pin, level, timestampMicros);
+              getSevenSegmentEngine().onPinChange(pin, level);
+              setForceUpdate((previous) => previous + 1);
+            },
+            onOutput: (text) => addDebugLog("serial", text.replace(/\n$/, "")),
+            onLCD: (_objectName, method, args) => {
+              const lcdEngine = getLCDEngine();
+              const displays = placedComponents.filter((part) => part.id.includes("lcd") && !part.id.includes("oled"));
+              displays.forEach((display) => {
+                if (!lcdEngine.getDisplayBuffer(display.instanceId)) {
+                  lcdEngine.registerLCD(display.instanceId, { rs: -1, en: -2, d4: -3, d5: -4, d6: -5, d7: -6 });
+                }
+
+                if (method === "setcursor") {
+                  lcdEngine.setCursor(display.instanceId, Number(args[0] ?? 0), Number(args[1] ?? 0));
+                } else if (method === "print" || method === "println") {
+                  lcdEngine.printText(display.instanceId, String(args[0] ?? ""));
+                  if (method === "println") {
+                    const buffer = lcdEngine.getDisplayBuffer(display.instanceId);
+                    lcdEngine.setCursor(display.instanceId, 0, ((buffer?.cursorRow ?? 0) + 1) % 2);
+                  }
+                } else if (method === "clear") {
+                  lcdEngine.clearDisplay(display.instanceId);
+                } else if (method === "home") {
+                  lcdEngine.setCursor(display.instanceId, 0, 0);
+                } else if (method === "init" || method === "begin") {
+                  lcdEngine.clearDisplay(display.instanceId);
+                }
+              });
+              setForceUpdate((previous) => previous + 1);
+            },
+            onError: (error) => {
+              runtime.stop();
+              if (esp32RuntimeRef.current === runtime) esp32RuntimeRef.current = null;
+              if (stm32RuntimeRef.current === runtime) stm32RuntimeRef.current = null;
+              setIsSimulating(false);
+              setIsCodeUploaded(false);
+              setCompilerOutput(error.message);
+              addDebugLog('error', error.message);
+              toast.error(error.message, { duration: 9000 });
+            },
+          }, isStm32Target ? getStm32ButtonPins(placedComponents, wires) : getEsp32ButtonPins(placedComponents, wires));
+        } catch (error) {
+          runtime.stop();
+          if (esp32RuntimeRef.current === runtime) esp32RuntimeRef.current = null;
+          if (stm32RuntimeRef.current === runtime) stm32RuntimeRef.current = null;
+          setIsSimulating(false);
+          setIsCodeUploaded(false);
+          const message = error instanceof Error ? error.message : String(error);
+          setCompilerOutput(message);
+          addDebugLog('error', message);
+          toast.error(message, { duration: 9000 });
+          return false;
+        }
+
+        const runSummary = runtimeBoardName + " sketch compiled and source-level simulation is running" +
+          (firmwareSize ? " (" + Math.ceil(firmwareSize / 1024) + " KB firmware)." : ".");
+        setCompilerOutput(runSummary);
+        addDebugLog('success', runSummary);
+        toast.success(runtimeBoardName + ' sketch simulation started.');
+        return true;
+      }
       // Create Hardware Abstraction Layer
+      let activeClock: AVR8jsWrapper | undefined;
       const hal = new HardwareAbstractionLayer();
       hal.onPinChange((pin: number, value: 0 | 1) => {
         console.log(`🔌 HAL PIN CHANGE: Pin ${pin} = ${value ? 'HIGH' : 'LOW'}`);
+        updateTrafficSignalPin(pin, value);
         setCompiledCode(prev => ({
           ...prev,
           pinStates: { ...prev.pinStates, [pin.toString()]: value }
@@ -2723,7 +4162,10 @@ export const SimulationCanvas = () => {
         getOLEDEngine().onPinChange(pin, value);
         getUltrasonicEngine().onPinChange(pin, value, Date.now());
         getTurbidityEngine().onPinChange(pin, value, Date.now());
-        getServoEngine().onPinChange(pin, value, getSimulationClock().getMicros());
+        getDHT11Engine((sensorPin, sensorLevel) => avr8jsEmulator?.setExternalPin(sensorPin, sensorLevel ? 1 : 0))
+          .onPinChange(pin, value, activeClock ? activeClock.getState().cycles / 16 : getSimulationClock().getMicros());
+        getServoEngine().onPinChange(pin, value, activeClock ? activeClock.getState().cycles / 16 : getSimulationClock().getMicros());
+        getSevenSegmentEngine().onPinChange(pin, value);  // 🔢 Route to 7-segment displays
         // ✅ REMOVED: updateServoAngle() - now called in animation loop at 60fps
         setForceUpdate(prev => prev + 1);
       });
@@ -2735,6 +4177,8 @@ export const SimulationCanvas = () => {
       registerUltrasonicComponents();
       registerTurbidityProbes();
       registerServoComponents();
+      registerSevenSegmentComponents();  // 🔢 Register 7-segment displays
+      registerMQ2Sensors();  // 💨 Register MQ-2 gas sensors
       console.log('✅ Component registration complete');
 
       if (useAVR8js) {
@@ -2752,7 +4196,7 @@ export const SimulationCanvas = () => {
 
         let emulator;
         try {
-          emulator = new AVR8jsWrapper(hal);
+          activeClock = emulator = new AVR8jsWrapper(hal);
           console.log('✅ AVR8jsWrapper constructor completed successfully');
         } catch (error) {
           console.error('❌ AVR8jsWrapper constructor FAILED:', error);
@@ -2767,43 +4211,97 @@ export const SimulationCanvas = () => {
         emulator.loadHex(result.binaryData as HexSegment[]);
 
         // ✅ PARSE SERVO ANGLES FROM CODE
-        // Extract myServo.write(X) angles from the uploaded sketch
-        const servoWriteRegex = /(?:servo|myservo|myServo)\s*\.\s*write\s*\(\s*(\d+)\s*\)/gi;
-        const servoAngles: number[] = [];
-        let servoMatch;
-        while ((servoMatch = servoWriteRegex.exec(code)) !== null) {
-          const angle = parseInt(servoMatch[1]);
-          if (angle >= 0 && angle <= 180) {
-            servoAngles.push(angle);
+        // Supports two patterns:
+        //   1. Static: myServo.write(90)  → extracts 90
+        //   2. Sweep:  for(int pos=0; pos<=180; pos++) { myServo.write(pos); delay(15); }
+        //              → generates [0, 1, 2, ..., 180] with 15ms delay per step
+        let servoAngles: number[] = [];
+        let servoDelays: number[] = [];
+
+        // --- Pattern 1: Detect FOR-LOOP SWEEP patterns ---
+        // Matches: for(int pos = START; pos <= END; pos++) { ...servo.write(pos)... delay(DELAY)... }
+        // Also handles: pos >= END; pos-- (reverse sweep)
+        const sweepForwardRegex = /for\s*\(\s*(?:int\s+)?(\w+)\s*=\s*(\d+)\s*;\s*\1\s*<=\s*(\d+)\s*;\s*\1\s*\+\+\s*\)\s*\{[^}]*(?:servo|myservo|myServo)\s*\.\s*write\s*\(\s*\1\s*\)[^}]*delay\s*\(\s*(\d+)\s*\)[^}]*\}/gi;
+        const sweepReverseRegex = /for\s*\(\s*(?:int\s+)?(\w+)\s*=\s*(\d+)\s*;\s*\1\s*>=\s*(\d+)\s*;\s*\1\s*--\s*\)\s*\{[^}]*(?:servo|myservo|myServo)\s*\.\s*write\s*\(\s*\1\s*\)[^}]*delay\s*\(\s*(\d+)\s*\)[^}]*\}/gi;
+
+        let sweepMatch;
+        const sweeps: Array<{ from: number; to: number; delay: number }> = [];
+
+        // Find forward sweeps: for(pos=0; pos<=180; pos++)
+        while ((sweepMatch = sweepForwardRegex.exec(code)) !== null) {
+          const from = parseInt(sweepMatch[2]);
+          const to = parseInt(sweepMatch[3]);
+          const del = parseInt(sweepMatch[4]);
+          if (from >= 0 && to <= 180 && del > 0) {
+            sweeps.push({ from, to, delay: del });
+            console.log(`🔄 SWEEP DETECTED: ${from}° → ${to}° (step +1, delay ${del}ms)`);
+          }
+        }
+
+        // Find reverse sweeps: for(pos=180; pos>=0; pos--)
+        while ((sweepMatch = sweepReverseRegex.exec(code)) !== null) {
+          const from = parseInt(sweepMatch[2]);
+          const to = parseInt(sweepMatch[3]);
+          const del = parseInt(sweepMatch[4]);
+          if (from <= 180 && to >= 0 && del > 0) {
+            sweeps.push({ from, to, delay: del });
+            console.log(`🔄 SWEEP DETECTED: ${from}° → ${to}° (step -1, delay ${del}ms)`);
+          }
+        }
+
+        if (sweeps.length > 0) {
+          // Generate all intermediate angles from sweep patterns
+          for (const sweep of sweeps) {
+            if (sweep.from <= sweep.to) {
+              // Forward sweep: 0 → 180
+              for (let pos = sweep.from; pos <= sweep.to; pos++) {
+                servoAngles.push(pos);
+                servoDelays.push(sweep.delay);
+              }
+            } else {
+              // Reverse sweep: 180 → 0
+              for (let pos = sweep.from; pos >= sweep.to; pos--) {
+                servoAngles.push(pos);
+                servoDelays.push(sweep.delay);
+              }
+            }
+          }
+          console.log(`🎯 SWEEP ANGLES GENERATED: ${servoAngles.length} positions (${servoAngles[0]}° → ${servoAngles[servoAngles.length - 1]}°)`);
+          console.log(`⏱️ SWEEP DELAY: ${servoDelays[0]}ms per step`);
+        } else {
+          // --- Pattern 2: Static myServo.write(NUMBER) values ---
+          const servoWriteRegex = /(?:servo|myservo|myServo)\s*\.\s*write\s*\(\s*(\d+)\s*\)/gi;
+          let servoMatch;
+          while ((servoMatch = servoWriteRegex.exec(code)) !== null) {
+            const angle = parseInt(servoMatch[1]);
+            if (angle >= 0 && angle <= 180) {
+              servoAngles.push(angle);
+            }
+          }
+
+          // Parse delay() values for static angle timing
+          const delayRegex = /delay\s*\(\s*(\d+)\s*\)/gi;
+          let delayMatch;
+          while ((delayMatch = delayRegex.exec(code)) !== null) {
+            const delayMs = parseInt(delayMatch[1]);
+            if (delayMs > 0) {
+              servoDelays.push(delayMs);
+            }
           }
         }
 
         if (servoAngles.length > 0) {
-          console.log(`🎯 SERVO ANGLES PARSED FROM CODE: [${servoAngles.join('°, ')}°]`);
-          // Pass angles to emulator for smooth animation
+          console.log(`🎯 SERVO: ${servoAngles.length} angle(s) ready for animation`);
           emulator.setServoAngles(servoAngles);
         } else {
-          console.log('ℹ️ No myServo.write() calls found in code - using default angles');
-        }
-
-        // ✅ PARSE DELAYS FROM CODE (for servo animation timing)
-        // Extract delay(X) values from the loop() function
-        const delayRegex = /delay\s*\(\s*(\d+)\s*\)/gi;
-        const servoDelays: number[] = [];
-        let delayMatch;
-        while ((delayMatch = delayRegex.exec(code)) !== null) {
-          const delayMs = parseInt(delayMatch[1]);
-          if (delayMs > 0) {
-            servoDelays.push(delayMs);
-          }
+          console.log('ℹ️ No servo angles found in code - using default sweep');
         }
 
         if (servoDelays.length > 0) {
-          console.log(`⏱️ DELAYS PARSED FROM CODE: [${servoDelays.map(d => d + 'ms').join(', ')}]`);
-          // Pass delays to emulator for accurate timing
+          console.log(`⏱️ SERVO: ${servoDelays.length} delay(s) set`);
           emulator.setServoDelays(servoDelays);
         } else {
-          console.log('ℹ️ No delay() calls found in code - using default 1 second delay');
+          console.log('ℹ️ No delay() calls found - using default 1 second delay');
         }
 
         // ✅ FIX 3: CRITICAL - Reset displays BEFORE starting AVR!
@@ -2820,7 +4318,6 @@ export const SimulationCanvas = () => {
         getLCDEngine().resetAll();
         getOLEDEngine().resetAll();
 
-        emulator.start();
         setAvr8jsEmulator(emulator);
 
         // ✅ Wait for emulator to be fully initialized before starting loop
@@ -2835,7 +4332,10 @@ export const SimulationCanvas = () => {
 
         console.log('🔄 Starting AVR8.js execution loop...');
         addDebugLog('info', 'Starting execution loop...');
-        startAVR8jsLoop(emulator);
+        setCompiledCode({code,pinStates:{}});
+        setCurrentBlinkState({});
+        setDynamicPinStates({});
+        setIsSimulating(run);
         console.log('✅ --- COMPILATION COMPLETE ---');
         return true; // ✅ Return true on success
       } else {
@@ -2860,7 +4360,7 @@ export const SimulationCanvas = () => {
         toast.success('✅ Code compiled with custom emulator!');
         console.log('🎮 Setting isCodeUploaded to TRUE');
         setIsCodeUploaded(true);
-        startEmulatorLoop(emulator);
+        if (run) startEmulatorLoop(emulator);
         return true; // ✅ Return true on success
       }
 
@@ -2870,14 +4370,14 @@ export const SimulationCanvas = () => {
       console.error('💥 Error message:', error.message);
       console.error('💥 Error stack:', error.stack);
 
-      if (error.message?.includes('fetch')) {
-        console.warn('⚠️ Backend unavailable - using simple mode');
-        toast.warning('Backend unavailable, using simple mode');
-        executeCode(code);
-        return true; // Simple mode worked
-      } else {
-        toast.error(`Compilation failed: ${error.message}`);
-      }
+      const errorMessage = error?.name === 'TimeoutError' || error?.name === 'AbortError'
+        ? 'ESP32 build timed out. Check that the local compiler backend and Arduino CLI are responding.'
+        : error?.message === 'Failed to fetch'
+          ? 'Could not reach the local compiler backend at http://localhost:3001. Start or restart the backend and try again.'
+          : error?.message || String(error);
+      setCompilerOutput(errorMessage);
+      addDebugLog('error', errorMessage);
+      toast.error(errorMessage, { duration: 10000 });
       setIsCodeUploaded(false);
       return false; // ✅ Return false on error
     }
@@ -2888,11 +4388,32 @@ export const SimulationCanvas = () => {
   /**
    * Unified upload handler - chooses between compiler modes
    */
-  const handleUploadCode = async (code: string): Promise<boolean> => {
+  const handleUploadCode = async (code: string, run = true): Promise<boolean> => {
     // Use real Arduino CLI + AVR8.js compilation with improved loop detection
     console.log('📤 Using AVR8.js compiler mode (with infinite loop detection)');
-    return await executeCodeWithCompiler(code);
+    if (run) resetTrafficSignalState();
+    if (isSimulating) toggleSimulation();
+    setIsCodeUploaded(false);
+    return await executeCodeWithCompiler(code, run);
   };
+  runProjectRef.current = (code) => {
+    setCurrentCode(code);
+    setCompilerOutput("");
+    void handleUploadCode(code, true);
+  };
+  useEffect(() => {
+    const runCircuit = (event: Event) => {
+      const detail = (event as CustomEvent<{ code?: string }>).detail;
+      const code = detail?.code ?? currentCode;
+      if (!code.trim()) {
+        toast.error("There is no sketch to run yet. Add code in the circuit workspace.");
+        return;
+      }
+      runProjectRef.current(code);
+    };
+    window.addEventListener("arduino-lab:run-circuit", runCircuit);
+    return () => window.removeEventListener("arduino-lab:run-circuit", runCircuit);
+  }, []);
   const startEmulatorLoop = (emulator: AVREmulator) => {
     if (emulatorIntervalRef.current) clearInterval(emulatorIntervalRef.current);
     setEmulatorRunning(true);
@@ -2912,59 +4433,32 @@ export const SimulationCanvas = () => {
     setEmulatorRunning(false);
   };
 
-  // ✅ FIXED: AVR8.js emulator loop using time-based execution with requestAnimationFrame
-  // Syncs with browser render loop for smooth, accurate LCD timing
-  const startAVR8jsLoop = (emulator: AVR8jsWrapper) => {
-    console.log('🚀 startAVR8jsLoop() CALLED');
-    console.log(`   Emulator exists: ${!!emulator}`);
-
-    if (emulatorIntervalRef.current) clearInterval(emulatorIntervalRef.current);
+  // ✅ FIXED: AVR8.js emulator loop with REAL-TIME SYNCHRONIZATION
+  // Makes delay(2000) take exactly 2 real seconds!
+  useEffect(() => {
+    const cpu = avr8jsEmulator;
+    if (!cpu || !isSimulating || !isCodeUploaded) return;
+    cpu.start();
     setEmulatorRunning(true);
-
-    // ✅ FIX 2: Use time slices that allow delay() to complete
-    // Balance between responsiveness and allowing longer operations
-    const SLICE_TIME_MS = 10;  // 10ms allows delay() calls to progress
-    console.log(`   Slice time: ${SLICE_TIME_MS}ms (for delay() compatibility)`);
-
-    let frameCount = 0;
-
-    // Use requestAnimationFrame for better timing sync
-    const runFrame = () => {
-      if (!emulator || !emulatorRunning) return;
-
-      frameCount++;
-      if (frameCount % 300 === 0) {
-        console.log(`⏱️ AVR8.js frame ${frameCount}`);
-      }
-
-      // ✅ Run small slice of execution
-      const executed = emulator.runForTime(SLICE_TIME_MS);
-      if (frameCount <= 5) {
-        console.log(`   Frame ${frameCount}: Executed ${executed} cycles in ${SLICE_TIME_MS}ms`);
-      }
-
-      // ✨ CRITICAL: Check for port changes to detect digitalWrite()!
-      emulator.checkPortChanges();
-
-      // 🦾 SERVO PHYSICS UPDATE: Call at animation frame rate (~60fps)
-      // This ensures deltaTime is meaningful (16ms instead of ~0ms)
-      // Moved from step() where it was called billions of times/sec
-      getServoEngine().updateServoAngle();
-
-      if (executed === 0) {
-        console.log('❌ Emulator returned 0 cycles - stopping');
-        stopAVR8jsLoop();
+    let previous = performance.now();
+    let target = cpu.getState().cycles;
+    let frame: number;
+    const tick = (now:number) => {
+      // Freeze long background gaps instead of replaying missed flashes in a burst.
+      target += Math.max(0,Math.min(now-previous,50))*16000;
+      previous=now;
+      try { cpu.advanceTo(target); }
+      catch (error) {
+        console.error(error);
+        setIsSimulating(false);
+        toast.error("Firmware execution stopped.");
         return;
       }
-
-      // Continue loop
-      requestAnimationFrame(runFrame);
+      frame=requestAnimationFrame(tick);
     };
-
-    // Start the loop
-    requestAnimationFrame(runFrame);
-    console.log(`✅ AVR8.js animation frame loop started`);
-  };
+    frame=requestAnimationFrame(tick);
+    return () => {cancelAnimationFrame(frame); cpu.stop(); setEmulatorRunning(false);};
+  },[avr8jsEmulator,isSimulating,isCodeUploaded]);
 
   const stopAVR8jsLoop = () => {
     if (avr8jsEmulator) {
@@ -3247,34 +4741,6 @@ export const SimulationCanvas = () => {
           console.log(`🖥️ Registered OLED: ${oled.instanceId}`);
         });
 
-        // If we have OLED components, parse display.print() from code and show it
-        if (oledComponents.length > 0) {
-          // Parse display.print() or display.println() calls from the code
-          const printRegex = /display\.(print|println)\s*\(\s*["']([^"']*?)["']\s*\)/gi;
-          const oledTexts: string[] = [];
-          let match;
-
-          while ((match = printRegex.exec(code)) !== null) {
-            const text = match[2];
-            if (text) {
-              oledTexts.push(text);
-              console.log(`🖥️ OLED: Found display.print("${text}")`);
-            }
-          }
-
-          setTimeout(() => {
-            if (oledTexts.length > 0) {
-              // Join all print statements with newlines and display
-              const displayText = oledTexts.join('\n');
-              console.log(`🖥️ OLED: Displaying parsed text: "${displayText}"`);
-              oledEngine.displayTextAll(displayText, 1);
-            } else {
-              // Fallback to test pattern if no print statements found
-              console.log('🖥️ OLED: No display.print() found, showing fallback');
-              oledEngine.showTestPatternAll();
-            }
-          }, 100);
-        }
       }
 
       // ═══════════════════════════════════════════════════════════════════
@@ -3580,7 +5046,48 @@ export const SimulationCanvas = () => {
   };
 
   // Get pin state for simulation - comprehensive version with LED support
+  const ledPaths = React.useMemo(() => {
+    const graph = new Map<string,string[]>();
+    const join = (a:string,b:string) => {
+      graph.set(a,[...(graph.get(a)||[]),b]);
+      graph.set(b,[...(graph.get(b)||[]),a]);
+    };
+    wires.forEach(w=>join(w.startPinId,w.endPinId));
+    placedComponents.filter(p=>p.id.startsWith("resistor-")).forEach(p=>join(p.instanceId+"-pin1",p.instanceId+"-pin2"));
+    const board = findStm32Board(placedComponents)
+      ?? placedComponents.find(p=>p.id==="esp32-devkit-v1")
+      ?? placedComponents.find(p=>p.id==="arduino-uno");
+    const trace = (start:string) => {
+      const seen=new Set([start]);
+      for(const key of seen) graph.get(key)?.forEach(next=>seen.add(next));
+      return board?.pins.filter(p=>seen.has(board.instanceId+"-"+p.id)).map(p=>p.id) ?? [];
+    };
+    return new Map(placedComponents.filter(p=>/^led-(red|yellow|green|blue)$/.test(p.id)).map(p=>
+      [p.instanceId,[trace(p.instanceId+"-anode"),trace(p.instanceId+"-cathode")]] as const));
+  },[placedComponents,wires]);
   const getPinState = (componentInstanceId: string): boolean => {
+    const pressedButton = placedComponents.find((part) => part.instanceId === componentInstanceId);
+    if (isSimulating && pressedButton?.id.includes("button") && pressedButton.props?.isPressed) return true;
+    const paths=ledPaths.get(componentInstanceId);
+    if(paths && (avr8jsEmulator || esp32RuntimeRef.current || stm32RuntimeRef.current)){
+      const board = findStm32Board(placedComponents)
+        ?? placedComponents.find((part) => part.id === "esp32-devkit-v1")
+        ?? placedComponents.find((part) => part.id === "arduino-uno");
+      const level=(pin:string)=>{
+        if (pin.startsWith("gnd")) return 0;
+        if (["5v","3v3","3v3b","swd3v3","vin"].includes(pin)) return 1;
+        if (board?.id === "esp32-devkit-v1") {
+          const gpio = pin.match(/^gpio(\d+)$/i)?.[1];
+          return gpio === undefined ? 0 : dynamicPinStates[gpio] ? 1 : 0;
+        }
+        if (board && isStm32Board(board.id)) {
+          const boardPin = stm32PinNumber(board.id, pin);
+          return boardPin === undefined ? 0 : dynamicPinStates[String(boardPin)] ? 1 : 0;
+        }
+        return avr8jsEmulator?.outputLevel(pin) ?? 0;
+      };
+      return isSimulating && isCodeUploaded && paths.every((net,i)=>net.length>0 && net.every(pin=>level(pin)===1-i));
+    }
     // Only allow glowing if code is uploaded
     if (!isCodeUploaded) {
       console.log(`❌ Code not uploaded for ${componentInstanceId}`);
@@ -3704,24 +5211,35 @@ export const SimulationCanvas = () => {
 
         for (const wire of connectedWires) {
           // Check if this wire connects to Arduino
-          const arduinoPinId = wire.startPinId.includes("arduino-uno")
-            ? wire.startPinId
-            : wire.endPinId.includes("arduino-uno")
-              ? wire.endPinId
-              : null;
+          const boardPinId = [wire.startPinId, wire.endPinId].find((pinId) =>
+            placedComponents.some((board) =>
+              board.category === "boards" &&
+              pinId.startsWith(board.instanceId + "-"),
+            ),
+          );
 
-          if (arduinoPinId) {
-            const pin = extractArduinoPinNumber(arduinoPinId);
+          if (boardPinId) {
+            const board = placedComponents.find((part) =>
+              part.category === "boards" &&
+              boardPinId.startsWith(part.instanceId + "-"),
+            );
+            const pinLabel = boardPinId.slice((board?.instanceId.length || 0) + 1).toLowerCase();
+            const pin = board?.id === "esp32-devkit-v1"
+              ? pinLabel.match(/^gpio(\d+)$/)?.[1]
+              : extractArduinoPinNumber(boardPinId);
             if (pin && !allArduinoPins.includes(pin)) {
               allArduinoPins.push(pin);
             }
           } else {
             // Wire connects to another component - trace through it
-            const otherCompId = wire.startPinId.startsWith(currentCompId)
-              ? wire.endPinId.split("-")[0]
-              : wire.startPinId.split("-")[0];
+            const otherPinId = wire.startPinId.startsWith(currentCompId)
+              ? wire.endPinId
+              : wire.startPinId;
+            const otherCompId = placedComponents.find((part) =>
+              otherPinId.startsWith(part.instanceId + "-"),
+            )?.instanceId;
 
-            if (!visited.has(otherCompId) && otherCompId !== componentInstanceId) {
+            if (otherCompId && !visited.has(otherCompId) && otherCompId !== componentInstanceId) {
               queue.push(otherCompId);
             }
           }
@@ -3739,6 +5257,7 @@ export const SimulationCanvas = () => {
       const signalPins = allArduinoPins.filter(pin => {
         const num = parseInt(pin);
         if (!isNaN(num) && num >= 0 && num <= 13) return true;
+        if (!isNaN(num) && num >= 0 && num <= 39) return true;
         if (pin.match(/^A[0-5]$/)) return true;
         return false;
       });
@@ -3792,6 +5311,39 @@ export const SimulationCanvas = () => {
 
           // NOW CHECK IF PIN IS ACTIVE (HIGH)
 
+          // Priority 0: ✅ Real-time Dynamic Pin State (triggers React re-render)
+          // Uses dynamicPinStates which is updated by the pinStateInterval effect
+          // This ensures LEDs update when digitalWrite() is called conditionally
+          if (dynamicPinStates[circuitPin] !== undefined) {
+            console.log(`✅ dynamicPinStates: Pin ${circuitPin} is ${dynamicPinStates[circuitPin] ? 'HIGH' : 'LOW'}`);
+            return dynamicPinStates[circuitPin];
+          }
+
+          // Priority 0b: ✅ Fallback to direct AVR8js Port State (immediate read)
+          if (avr8jsEmulator) {
+            const pinNum = parseInt(circuitPin);
+            if (!isNaN(pinNum)) {
+              let portValue = 0;
+              let bitPosition = 0;
+
+              if (pinNum >= 0 && pinNum <= 7) {
+                // PORTD controls pins 0-7
+                portValue = avr8jsEmulator.getState().portD;
+                bitPosition = pinNum;
+              } else if (pinNum >= 8 && pinNum <= 13) {
+                // PORTB controls pins 8-13
+                portValue = avr8jsEmulator.getState().portB;
+                bitPosition = pinNum - 8;
+              }
+
+              const isPinHigh = (portValue & (1 << bitPosition)) !== 0;
+              console.log(`📊 AVR8js Port: Pin ${circuitPin} = ${isPinHigh ? 'HIGH' : 'LOW'} (PORT=0x${portValue.toString(16)})`);
+
+              console.log(`📊 AVR8js Port: Pin ${circuitPin} = ${isPinHigh ? 'HIGH' : 'LOW'} (PORT=0x${portValue.toString(16)})`);
+              return isPinHigh;
+            }
+          }
+
           // Priority 1: Blinking
           if (compiledCode.hasBlinking && currentBlinkState[circuitPin] !== undefined) {
             const isBlinking = currentBlinkState[circuitPin];
@@ -3844,11 +5396,8 @@ export const SimulationCanvas = () => {
     // Servos
     if (componentType.includes("servo")) {
       for (const wire of componentWires) {
-        const arduinoPin = wire.startPinId.includes("arduino-uno")
-          ? wire.startPinId.split("-").pop()
-          : wire.endPinId.includes("arduino-uno")
-            ? wire.endPinId.split("-").pop()
-            : null;
+        const arduinoPinId = getActiveBoardPinId(wire.startPinId, wire.endPinId);
+        const arduinoPin = arduinoPinId ? extractArduinoPinNumber(arduinoPinId) : null;
 
         if (arduinoPin) {
           const pinNumber = arduinoPin.replace(/[^0-9]/g, "");
@@ -3864,6 +5413,16 @@ export const SimulationCanvas = () => {
 
     // NOTE: Display check (LCD/OLED) is now done FIRST in this function (see above)
     // to prevent "oled" from matching the "led" check.
+
+    // ✅ Seven-Segment Displays - Use engine state, NOT GPIO pins!
+    // Seven-segment displays have complex patterns where some segments are OFF
+    // Don't check GPIO pins directly - use the SevenSegmentEngine's isActive() method
+    if (componentType.includes("7segment") || componentType.includes("sevenseg")) {
+      const sevenSegEngine = getSevenSegmentEngine();
+      const isActive = sevenSegEngine.isActive(component.instanceId);
+      console.log(`🔢 Seven-Segment ${component.name}: isActive=${isActive}`);
+      return isActive;
+    }
 
     // Sensors - simple activity simulation
     if (
@@ -3889,142 +5448,157 @@ export const SimulationCanvas = () => {
     return false;
   };
 
+  const inspected = activePanel === "assistant" ? placedComponents.find(p => p.instanceId === tutorId) : undefined;
+  const marked = new Set(inspected ? focusPins : []);
+  const sceneWidth = Math.max(canvasViewport.width, ...placedComponents.map((part) => part.x + part.width + 48));
+  const sceneHeight = Math.max(canvasViewport.height, ...placedComponents.map((part) => part.y + part.height + 48));
+  const [history,setHistory] = useState<{before:CanvasDraft;after:CanvasDraft}[]>([]);
+  const last = history[history.length-1];
+  const canUndo = !!last && !isSimulating && !drawingWire &&
+    last.after.parts===placedComponents && last.after.wires===wires && last.after.code===currentCode;
+  const restoreDraft = (draft:CanvasDraft) => {
+    setPlacedComponents(draft.parts);
+    setWires(draft.wires);
+    if(draft.code!==currentCode){
+      setCurrentCode(draft.code);
+      setIsCodeUploaded(false);
+      setCompiledCode({});
+    }
+    inspectPart(draft.parts[draft.parts.length-1]?.instanceId ?? "");
+  };
+  const applyDesign = (design:Design) => {
+    if(isSimulating || drawingWire) throw Error("Stop simulation and finish drawing your wire first.");
+    if(design.sketch && currentCode.trim() && !window.confirm("Replace the current sketch with this design? Existing components and wires will stay."))
+      throw Error("Cancelled. Your workspace is unchanged.");
+    const before = {parts:placedComponents,wires,code:currentCode};
+    const after = {parts:placedComponents.concat(design.additions),wires:wires.concat(design.links),code:design.sketch||currentCode};
+    setHistory([...(canUndo?history.slice(-9):[]),{before,after}]);
+    restoreDraft(after);
+    localStorage.setItem("arduino-circuit", JSON.stringify({ components: after.parts, wires: after.wires, code: after.code, timestamp: Date.now() }));
+    if (design.scenario === "traffic" && design.trafficPins) configureTrafficPins(design.trafficPins);
+    window.dispatchEvent(new Event("arduino-lab:circuit-updated"));
+    const trafficBuilt = ["led-red", "led-yellow", "led-green"].every((id) => design.additions.some((part) => part.id === id));
+    const scene = design.scenario ?? (design.additions.some((part) => part.id === "soil-moisture") ? "soil-moisture" : trafficBuilt ? "traffic" : undefined);
+    if (scene) navigate(`/environment/${scene}`);
+  };
+  const connectSoilSensorFromScene = () => {
+    const sensor = placedComponents.find((part) => part.id === "soil-moisture");
+    if (!sensor) {
+      toast.error("Add a soil moisture sensor to the circuit first.");
+      return;
+    }
+    try {
+      const design = plan({ action: "wire", ids: ["soil-moisture"] }, placedComponents, wires, sensor);
+      if (!design.links.length) {
+        toast.info("The soil sensor is already wired to the Arduino.");
+        return;
+      }
+      const readyDesign = currentCode.trim() ? design : { ...design, sketch: soilMoistureDemoSketch };
+      applyDesign(readyDesign);
+      window.dispatchEvent(new Event("arduino-lab:circuit-updated"));
+      toast.success(currentCode.trim() ? "Arduino UNO and soil sensor connected." : "Sensor connected with a sample soil-reading sketch.");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not connect the soil sensor.");
+    }
+  };
+  connectSoilSensorRef.current = connectSoilSensorFromScene;
+  useEffect(() => {
+    const connectSoil = () => connectSoilSensorRef.current();
+    window.addEventListener("arduino-lab:connect-soil-sensor", connectSoil);
+    return () => window.removeEventListener("arduino-lab:connect-soil-sensor", connectSoil);
+  }, []);
+  const openEnvironment = () => navigate("/environments");
   return (
-    <div className="min-h-screen bg-background">
-      {/* Header Controls */}
-      <header className="border-b bg-card px-6 py-3 flex items-center gap-3">
-        <h1 className="text-lg font-semibold mr-4">Arduino Light Lab</h1>
-        <Button
-          size="icon"
-          variant={isSimulating ? "destructive" : "default"}
-          className="h-12 w-12 rounded-full"
-          onClick={toggleSimulation}
-          title={isSimulating ? "Stop Simulation" : "Start Simulation"}
-        >
-          <Play
-            className="h-5 w-5"
-            fill={isSimulating ? "currentColor" : "none"}
-          />
-        </Button>
-        <Button
-          size="icon"
-          className="h-12 w-12 rounded-full"
-          onClick={() => setShowLibrary(!showLibrary)}
-          title="Component Library"
-        >
-          <Plus className="h-5 w-5" />
-        </Button>
-        <Button
-          size="icon"
-          variant="outline"
-          className="h-12 w-12 rounded-full"
-          onClick={() => setShowLibraryManager(true)}
-          title="Arduino Libraries"
-        >
-          <Library className="h-5 w-5" />
-        </Button>
-        <Button
-          size="icon"
-          variant="secondary"
-          className="h-12 w-12 rounded-full"
-          onClick={clearAllWires}
-          title="Clear all wires"
-        >
-          <Trash2 className="h-5 w-5" />
-        </Button>
+    <div className="flex h-screen min-h-[560px] flex-col overflow-hidden bg-background">
+      <header className="z-40 flex h-[68px] min-w-0 shrink-0 items-center gap-2 border-b bg-card px-3 sm:gap-3 sm:px-5">
+        <div className="flex shrink-0 items-center gap-3">
+          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-primary text-primary-foreground">
+            <Code className="h-5 w-5" />
+          </div>
+          <div className="hidden sm:block">
+            <h1 className="text-sm font-semibold leading-tight">Arduino Light Lab</h1>
+            <p className="text-xs text-muted-foreground">Circuit workspace</p>
+          </div>
+        </div>
 
-        {/* TEST LED GLOW BUTTON */}
-        <Button
-          size="icon"
-          variant="outline"
-          className="h-12 w-12 rounded-full bg-red-500 hover:bg-red-600 text-white"
-          onClick={() => {
-            console.log("🧪 TESTING LED GLOW - Forcing all LEDs to glow");
-            // Force all LED components to show glow
-            setPlacedComponents((prev) =>
-              prev.map((comp) =>
-                comp.id.includes("led")
-                  ? {
-                    ...comp,
-                    props: { ...comp.props, forceGlow: true, testMode: true },
-                  }
-                  : comp,
-              ),
-            );
-            setForceUpdate((prev) => prev + 1);
-            toast.success("🧪 LED Test Mode ON - All LEDs should glow!", {
-              duration: 3000,
-            });
-          }}
-          title="Test LED Glow"
-        >
-          💡
-        </Button>
-        <Button
-          size="icon"
-          variant="secondary"
-          className="h-12 w-12 rounded-full"
-          onClick={clearCanvas}
-          title="Clear canvas"
-        >
-          <RotateCw className="h-5 w-5" />
-        </Button>
-        {/* Code Editor Button */}
-        <Button
-          size="icon"
-          variant={showCodeEditor ? "default" : "secondary"}
-          className="h-12 w-12 rounded-full"
-          onClick={() => setShowCodeEditor(!showCodeEditor)}
-          title="Code Editor"
-        >
-          <Code className="h-5 w-5" />
-        </Button>
+        <div className="hidden h-8 w-px shrink-0 bg-border sm:block" />
+        <nav aria-label="Workspace tools" className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden py-1 sm:gap-1.5">
+          <Button size="sm" className="shrink-0" title="Open the 3D robot design workbench" aria-label="Open 3D design workbench" variant="outline" onClick={onOpenDesign}>
+            <Box className="h-4 w-4 lg:mr-2" /><span className="hidden lg:inline">3D Design</span>
+          </Button>
+          <Button size="sm" className="shrink-0" title="AI design" aria-label="Open AI design assistant"
+            variant={activePanel === "assistant" ? "default" : "outline"}
+            aria-expanded={activePanel === "assistant"} onClick={() => toggleWorkspacePanel("assistant")}>
+            <Sparkles className="h-4 w-4 lg:mr-2" /><span className="hidden lg:inline">AI design</span>
+          </Button>
+          <Button size="sm" className="shrink-0" title="Components" aria-label="Open components"
+            variant={activePanel === "components" ? "default" : "outline"}
+            aria-expanded={activePanel === "components"} onClick={() => toggleWorkspacePanel("components")}>
+            <Plus className="h-4 w-4 lg:mr-2" /><span className="hidden lg:inline">Components</span>
+          </Button>
+          <Button size="sm" className="shrink-0" title="Code editor" aria-label="Open code editor"
+            variant={activePanel === "code" ? "default" : "outline"}
+            aria-expanded={activePanel === "code"} onClick={() => toggleWorkspacePanel("code")}>
+            <Code className="h-4 w-4 lg:mr-2" /><span className="hidden lg:inline">Code</span>
+          </Button>
+          <Button size="sm" className="shrink-0" title="Browse interactive environments" aria-label="Browse interactive environments" variant="outline" onClick={openEnvironment}>
+            <LayoutGrid className="h-4 w-4 lg:mr-2" /><span className="hidden lg:inline">Environment</span>
+          </Button>
+          <Button size="sm" className="shrink-0"
+            disabled={(isEsp32Target || isStm32Target) && esp32RunInProgress}
+            title={isStm32Target ? (isSimulating ? "Stop STM32 source-level sketch simulation" : "Compile STM32 firmware and run the supported source subset") : isEsp32Target ? (isSimulating ? "Stop built-in ESP32 sketch runtime" : "Compile and run in the built-in ESP32 sketch runtime") : isSimulating ? "Stop simulation" : "Run simulation"}
+            aria-label={isStm32Target ? (esp32RunInProgress ? "STM32 build starting" : isSimulating ? "Stop STM32 simulation" : "Build and simulate STM32 sketch") : isEsp32Target ? (esp32RunInProgress ? "ESP32 sketch starting" : isSimulating ? "Stop ESP32 simulation" : "Build and run ESP32 sketch") : isSimulating ? "Stop simulation" : "Run simulation"}
+            variant={!isEsp32Target && !isStm32Target && isSimulating ? "destructive" : "default"}
+            onClick={toggleSimulation}>
+            {(isEsp32Target || isStm32Target) && esp32RunInProgress
+              ? <Loader2 className="h-4 w-4 animate-spin lg:mr-2" />
+              : isSimulating
+                ? <Square className="h-4 w-4 fill-current lg:mr-2" />
+                : <Play className="h-4 w-4 lg:mr-2" />}
+            <span className="hidden lg:inline">{(isEsp32Target || isStm32Target) && esp32RunInProgress ? "Building…" : isStm32Target && !isSimulating ? "Build & Simulate" : isSimulating ? "Stop" : "Run"}</span>
+          </Button>
+          <div className="hidden shrink-0 items-center gap-1 2xl:flex">
+            <div className="mx-1 h-7 w-px bg-border" />
+            <Button size="sm" variant="outline" onClick={clearAllWires}>
+              <Trash2 className="mr-2 h-4 w-4" />Clear wires
+            </Button>
+              <Button size="sm" variant="outline" onClick={clearCanvas} title="Remove every component and wire">
+                <Trash2 className="mr-2 h-4 w-4" />Clear circuit
+            </Button>
+            <Button size="sm" variant="outline" onClick={handleSaveProject}>
+              <Save className="mr-2 h-4 w-4" />Save
+            </Button>
+            <Button size="sm" variant="outline" onClick={toggleProjectsMenu}>
+              <FolderOpen className="mr-2 h-4 w-4" />Projects
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => setShowLibraryManager(true)}>
+              <Library className="mr-2 h-4 w-4" />Libraries
+            </Button>
+          </div>
+          <div className="shrink-0 2xl:hidden">
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button size="icon" variant="outline" aria-label="More workspace actions" title="More actions" className="h-9 w-9">
+                  <MoreHorizontal className="h-4 w-4" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-52">
+                <DropdownMenuItem onSelect={clearAllWires}><Trash2 className="mr-2 h-4 w-4" />Clear wires</DropdownMenuItem>
+                <DropdownMenuItem onSelect={clearCanvas} className="text-destructive focus:text-destructive">
+                  <Trash2 className="mr-2 h-4 w-4" />Clear all parts &amp; wires
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onSelect={handleSaveProject}><Save className="mr-2 h-4 w-4" />Save project</DropdownMenuItem>
+                <DropdownMenuItem onSelect={toggleProjectsMenu}><FolderOpen className="mr-2 h-4 w-4" />Projects</DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => setShowLibraryManager(true)}><Library className="mr-2 h-4 w-4" />Libraries</DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+        </nav>
 
-        {/* 🧪 TEST BUTTON - Direct Upload */}
-        <Button
-          size="icon"
-          variant="secondary"
-          className="h-12 w-12 rounded-full bg-yellow-500 hover:bg-yellow-600 text-white border-2 border-yellow-300"
-          onClick={() => {
-            const testCode = `void setup() {\n  pinMode(13, OUTPUT);\n  digitalWrite(13, HIGH);\n}\n\nvoid loop() {\n}\n`;
-            console.log('🧪 TEST BUTTON: Uploading hardcoded code...');
-            console.log('Code:', testCode);
-            handleUploadCode(testCode);
-          }}
-          title="🧪 TEST: Upload LED On Code"
-        >
-          <span className="text-xl font-bold">🧪</span>
-        </Button>
-        <Button
-          size="icon"
-          variant="secondary"
-          className="h-12 w-12 rounded-full"
-          onClick={handleSaveProject}
-          title="Save Project"
-        >
-          <Download className="h-5 w-5" />
-        </Button>
-        <Button
-          size="icon"
-          variant="secondary"
-          className="h-12 w-12 rounded-full"
-          onClick={toggleProjectsMenu}
-          title="My Projects"
-        >
-          <MoreVertical className="h-5 w-5" />
-        </Button>
-        <div className="ml-auto flex items-center gap-3">
-          <span className="text-sm text-muted-foreground">
-            Components: {placedComponents.length}
-          </span>
-          <span className="text-sm text-muted-foreground">
-            Wires: {wires.length}
-          </span>
-          {drawingWire && (
-            <span className="text-sm text-accent font-medium animate-pulse">
-              Click on a pin to connect wire...
-            </span>
-          )}
+        <div className="hidden shrink-0 items-center gap-2 border-l pl-3 text-xs text-muted-foreground 2xl:flex">
+          <span className={`h-2 w-2 rounded-full ${isSimulating ? "bg-green-500" : "bg-muted-foreground/50"}`} />
+          <span>{isSimulating ? "Simulation running" : "Ready to simulate"}</span>
         </div>
       </header>
 
@@ -4035,7 +5609,7 @@ export const SimulationCanvas = () => {
           onClick={() => setShowProjectsMenu(false)}
         >
           <div
-            className="absolute top-16 right-4 bg-white border border-gray-300 rounded-lg shadow-2xl p-4 z-50 w-96"
+            className="fixed right-4 top-[68px] z-50 w-[calc(100vw_-_2rem)] max-w-96 rounded-xl border bg-card p-4 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex justify-between items-center mb-4 border-b pb-3">
@@ -4052,7 +5626,7 @@ export const SimulationCanvas = () => {
               <div className="text-center py-8">
                 <p className="text-gray-500 mb-2">No saved projects</p>
                 <p className="text-sm text-gray-400">
-                  Click the Download button to save your first project
+                  Click Save to save your first project
                 </p>
               </div>
             ) : (
@@ -4098,30 +5672,99 @@ export const SimulationCanvas = () => {
         </div>
       )}
 
-      {/* Main Canvas Area */}
-      <div className="relative">
+      <main
+        className={`relative grid min-h-0 flex-1 ${activePanel ? "grid-cols-1 lg:grid-cols-[minmax(0,1fr)_380px]" : "grid-cols-1"}`}
+        style={{ paddingBottom: consoleExpanded ? consoleHeight : 32 }}
+      >
+        <section className="flex min-h-0 min-w-0 flex-col">
+          <div className="flex h-12 shrink-0 items-center justify-between gap-4 border-b bg-card/70 px-4">
+            <div className="min-w-0">
+              <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Circuit canvas</p>
+              <p className="truncate text-xs text-muted-foreground">Place parts, connect pins, and run your design</p>
+            </div>
+            <div className="flex shrink-0 items-center gap-3 text-xs text-muted-foreground">
+              <span>{placedComponents.length} parts</span>
+              <span>{wires.length} wires</span>
+              <span className={`hidden font-medium sm:inline ${drawingWire ? "animate-pulse text-primary" : "text-muted-foreground"}`}>
+                {drawingWire ? "Choose a second pin · click canvas for bends" : "Click a pin to start wiring"}
+              </span>
+              <span className="hidden border-l pl-3 tabular-nums sm:inline">{Math.round(canvasZoom * 100)}%</span>
+              <div className="flex items-center rounded-lg border bg-background/90 p-0.5 shadow-sm" aria-label="Canvas zoom controls">
+                <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => zoomCanvasAtCenter(-1)} aria-label="Zoom out" title="Zoom out">
+                  <ZoomOut className="h-3.5 w-3.5" />
+                </Button>
+                <Button variant="ghost" size="icon" className="h-7 w-7" onClick={fitCanvasToParts} aria-label="Fit all parts" title="Fit all parts">
+                  <LocateFixed className="h-3.5 w-3.5" />
+                </Button>
+                <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => zoomCanvasAtCenter(1)} aria-label="Zoom in" title="Zoom in">
+                  <ZoomIn className="h-3.5 w-3.5" />
+                </Button>
+              </div>
+            </div>
+          </div>
         <div
           ref={canvasRef}
-          className={`min-h-[calc(100vh-73px)] p-8 relative overflow-auto ${isDragOver ? "border-2 border-dashed border-primary" : ""}`}
-          style={{ backgroundColor: "hsl(var(--canvas-bg))" }}
+          className={`relative min-h-0 flex-1 overflow-auto ${isDragOver ? "border-2 border-dashed border-primary" : ""}`}
+          style={{
+            backgroundColor: "hsl(var(--canvas-bg))",
+            backgroundImage: "radial-gradient(hsl(var(--muted-foreground) / 0.16) 1px, transparent 1px)",
+            backgroundSize: `${24 * canvasZoom}px ${24 * canvasZoom}px`,
+            backgroundPosition: `${canvasOffset.x}px ${canvasOffset.y}px`,
+          }}
           onMouseMove={handleCanvasMouseMove}
           onClick={handleCanvasClick}
+          onClickCapture={(event) => {
+            if (event.target instanceof Element && !event.target.closest("[data-component-wrapper]")) {
+              setSelectedComponentId("");
+              setTutorId("");
+            }
+          }}
           onDragOver={handleDragOver}
           onDragLeave={handleDragLeave}
           onDrop={handleDrop}
         >
+          <div
+            data-canvas-scene=""
+            className="relative shrink-0"
+            style={{
+              width: sceneWidth,
+              height: sceneHeight,
+              transform: `translate(${canvasOffset.x}px, ${canvasOffset.y}px) scale(${canvasZoom})`,
+              transformOrigin: "0 0",
+            }}
+          >
           {/* Render all placed components */}
           {placedComponents.map((component) => (
             <div
               key={component.instanceId}
-              onDoubleClick={() => handleWaterChamberDoubleClick(component)}
+              data-component-wrapper=""
+              onClickCapture={() => inspectPart(component.instanceId)}
+              onDoubleClick={() => {
+                handleWaterChamberDoubleClick(component);
+                handleDHT11DoubleClick(component);
+                handleDHT22DoubleClick(component);
+                handlePIRDoubleClick(component);
+                handleMQ2DoubleClick(component);
+              }}
             >
               <UniversalComponent
                 component={component}
                 isSimulating={isSimulating}
-                isDraggable={true}
-                onDragStart={handleComponentDragStart}
-                onDragEnd={handleComponentDragEnd}
+                isDraggable={!isSimulating}
+                isDragging={draggingComponent === component.instanceId}
+                onPointerDown={handleComponentPointerDown}
+                onPointerMove={handleComponentPointerMove}
+                onPointerUp={handleComponentPointerUp}
+                onPointerCancel={handleComponentPointerUp}
+                onButtonInput={(instanceId, pressed) => {
+                  if (isStm32Target) stm32RuntimeRef.current?.setButtonInput(instanceId, pressed);
+                  else esp32RuntimeRef.current?.setButtonInput(instanceId, pressed);
+                  setPlacedComponents((parts) => parts.map((part) =>
+                    part.instanceId === instanceId
+                      ? { ...part, props: { ...part.props, isPressed: pressed } }
+                      : part,
+                  ));
+                }}
                 pinState={
                   isSimulating
                     ? (() => {
@@ -4132,7 +5775,7 @@ export const SimulationCanvas = () => {
                       // TEST MODE: Check if LED is in test mode
                       if (
                         component.id.includes("led") &&
-                        component.props?.testMode
+                        component.props?.testMode && !avr8jsEmulator
                       ) {
                         console.log(
                           `🧪 TEST MODE: LED ${component.name} forced to glow`,
@@ -4154,17 +5797,20 @@ export const SimulationCanvas = () => {
               {/* Delete button for components */}
               {!isSimulating && (
                 <button
-                  className="absolute top-0 right-0 w-6 h-6 bg-red-500 hover:bg-red-600 text-white rounded-full flex items-center justify-center z-50 cursor-pointer"
-                  style={{
-                    transform: "translate(50%, -50%)",
-                  }}
+                  className={`absolute z-50 flex h-7 w-7 items-center justify-center rounded-full border border-border bg-card text-muted-foreground shadow-md transition-all duration-150 hover:border-destructive hover:bg-destructive hover:text-destructive-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${selectedComponentId === component.instanceId ? "pointer-events-auto scale-100 opacity-100" : "pointer-events-none scale-90 opacity-0"}`}
+                  style={{ left: component.x + component.width - 34, top: component.y + 6 }}
+                  tabIndex={selectedComponentId === component.instanceId ? 0 : -1}
+                  aria-hidden={selectedComponentId !== component.instanceId}
                   onClick={(e) => {
                     e.stopPropagation();
+                    setSelectedComponentId("");
+                    setTutorId("");
                     removeComponent(component.instanceId);
                   }}
                   title={`Delete ${component.name}`}
+                  aria-label={`Delete ${component.name}`}
                 >
-                  ✕
+                  <X className="h-3.5 w-3.5" />
                 </button>
               )}
 
@@ -4175,6 +5821,13 @@ export const SimulationCanvas = () => {
 
                 const pinFullId = `${component.instanceId}-${pin.id}`;
                 const isActivePin = drawingWire?.startPinId === pinFullId;
+                const pinColor = pin.type === "power"
+                  ? "bg-red-500"
+                  : pin.type === "ground"
+                    ? "bg-slate-700"
+                    : pin.type === "data"
+                      ? "bg-amber-500"
+                      : "bg-sky-500";
 
                 // Check if this pin has a wire connected
                 const hasWire = wires.some(
@@ -4184,7 +5837,7 @@ export const SimulationCanvas = () => {
                 return (
                   <div
                     key={pinFullId}
-                    className="absolute z-20 group"
+                    className={"absolute z-20 group " + (marked.has(pinFullId) ? "border-b-2 border-violet-600" : "")}
                     style={{
                       left: `${absolutePos.x - 6}px`,
                       top: `${absolutePos.y - 6}px`,
@@ -4192,294 +5845,33 @@ export const SimulationCanvas = () => {
                       height: "12px",
                     }}
                   >
-                    {/* Invisible hit-area - ONLY shows on hover/active/connected */}
-                    <div
-                      className={`absolute inset-0 rounded-full cursor-crosshair transition-all ${isActivePin
+                    <button
+                      type="button"
+                      aria-label={`Wire to ${component.name} ${pin.label}`}
+                      className={`absolute inset-[2px] rounded-full border border-white/90 cursor-crosshair shadow-sm transition-all hover:scale-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${isActivePin
                         ? "bg-green-500 scale-150 shadow-lg ring-2 ring-green-300"
                         : hasWire
                           ? "bg-blue-500 scale-110"
-                          : "bg-green-400 group-hover:scale-125"
+                          : pinColor
                         }`}
                       style={{
                         boxShadow: isActivePin
                           ? "0 0 12px rgba(34, 197, 94, 0.9)"
                           : hasWire
                             ? "0 0 6px rgba(59, 130, 246, 0.7)"
-                            : "none",
-                        // INVISIBLE by default, only visible on hover/active/connected
-                        opacity: isActivePin ? 1 : hasWire ? 1 : 0,
-                      }}
-                      onMouseEnter={(e) => {
-                        // Make visible on hover
-                        e.currentTarget.style.opacity = "0.7";
-                      }}
-                      onMouseLeave={(e) => {
-                        // Hide when not hovering (unless active or has wire)
-                        if (!isActivePin && !hasWire) {
-                          e.currentTarget.style.opacity = "0";
-                        }
+                            : "0 1px 4px rgba(15, 23, 42, 0.3)",
                       }}
                       onClick={(e) => {
                         e.stopPropagation();
                         handlePinClick(component, pin.id, pin.x, pin.y);
                       }}
-                      title={`${pin.label}`}
+                      title={pin.warning ? `${pin.label} — ${pin.warning}` : pin.label}
                     />
                   </div>
                 );
               })}
             </div>
           ))}
-          {/* WOKWI-STYLE DEBUG PANEL - Real-time pin monitoring */}
-          {isSimulating && (
-            <div className="fixed top-4 right-4 bg-white/95 border-2 border-blue-200 rounded-lg shadow-2xl z-50 min-w-[300px] max-w-[400px] max-h-[80vh] flex flex-col">
-              {/* Header - Fixed */}
-              <div className="flex items-center gap-2 p-4 border-b border-blue-100">
-                <div className="w-3 h-3 bg-green-500 rounded-full animate-pulse"></div>
-                <h3 className="text-lg font-bold text-blue-700">
-                  🔍 Live Monitor
-                </h3>
-              </div>
-
-              {/* Scrollable Content */}
-              <div className="overflow-y-auto overflow-x-hidden p-4" style={{ maxHeight: 'calc(80vh - 64px)' }}>
-                {/* Pin States Section */}
-                <div className="space-y-3">
-                  <div className="bg-blue-50 p-3 rounded-lg">
-                    <div className="font-semibold text-blue-800 mb-2">
-                      📍 Arduino Pins:
-                    </div>
-                    <div className="grid grid-cols-2 gap-2">
-                      {Array.from({ length: 14 }, (_, i) => {
-                        const pin = i.toString();
-
-                        // Check blinking state first, then static states
-                        const isBlinking = currentBlinkState[pin];
-                        const isStaticActive =
-                          compiledCode.pinStates?.[pin] ||
-                          (compiledCode.analogValues?.[pin] || 0) > 0;
-                        const isActive =
-                          isBlinking !== undefined ? isBlinking : isStaticActive;
-
-                        // Check direct pin usage OR variable usage
-                        let isUsed =
-                          compiledCode.code?.includes(`pinMode(${pin},`) ||
-                          compiledCode.code?.includes(`digitalWrite(${pin},`) ||
-                          compiledCode.code?.includes(`analogWrite(${pin},`) ||
-                          compiledCode.code?.includes(`digitalRead(${pin})`) ||
-                          compiledCode.code?.includes(`analogRead(${pin})`);
-
-                        // Also check if any variable maps to this pin
-                        if (!isUsed && compiledCode.pinVariableMap) {
-                          const varsForPin = Object.entries(compiledCode.pinVariableMap)
-                            .filter(([_, pinNum]) => pinNum === pin)
-                            .map(([varName]) => varName);
-
-                          for (const varName of varsForPin) {
-                            if (compiledCode.code &&
-                              (compiledCode.code.includes(`pinMode(${varName},`) ||
-                                compiledCode.code.includes(`digitalWrite(${varName},`) ||
-                                compiledCode.code.includes(`analogWrite(${varName},`))) {
-                              isUsed = true;
-                              break;
-                            }
-                          }
-                        }
-
-                        return isUsed ? (
-                          <div
-                            key={pin}
-                            className="flex items-center justify-between bg-white p-2 rounded border"
-                          >
-                            <span className="font-mono text-sm">Pin {pin}:</span>
-                            <div className="flex items-center gap-2">
-                              <div
-                                className={`w-3 h-3 rounded-full ${isActive
-                                  ? "bg-red-500 animate-pulse shadow-lg"
-                                  : "bg-gray-300"
-                                  }`}
-                              ></div>
-                              <span
-                                className={`text-xs font-bold ${isActive ? "text-red-600" : "text-gray-500"
-                                  }`}
-                              >
-                                {isActive ? "HIGH" : "LOW"}
-                                {currentBlinkState[pin] !== undefined && (
-                                  <span className="text-xs text-blue-500 ml-1">
-                                    ⚡
-                                  </span>
-                                )}
-                              </span>
-                            </div>
-                          </div>
-                        ) : null;
-                      })}
-                    </div>
-                  </div>
-
-                  {/* Components Status */}
-                  <div className="bg-green-50 p-3 rounded-lg">
-                    <div className="font-semibold text-green-800 mb-2">
-                      💡 Components:
-                    </div>
-                    <div className="space-y-2">
-                      {placedComponents
-                        .filter((c) => !c.id.includes("arduino"))
-                        .map((comp) => {
-                          const pinState = getPinState(comp.instanceId);
-                          const connectedWires = wires.filter(
-                            (w) =>
-                              w.startPinId.startsWith(comp.instanceId) ||
-                              w.endPinId.startsWith(comp.instanceId),
-                          );
-
-                          // Find ALL Arduino connections and prioritize signal pins over GND/power
-                          const arduinoWires = connectedWires.filter(
-                            (w) =>
-                              w.startPinId.includes("arduino-uno") ||
-                              w.endPinId.includes("arduino-uno"),
-                          );
-
-                          // Extract pin numbers from all Arduino wires
-                          const arduinoPins = arduinoWires.map(w => ({
-                            wire: w,
-                            pin: extractArduinoPinNumber(
-                              w.startPinId.includes("arduino-uno")
-                                ? w.startPinId
-                                : w.endPinId
-                            )
-                          })).filter(p => p.pin !== null);
-
-                          // Prioritize signal pins (digital/analog) over power/ground
-                          const prioritizedPin = arduinoPins.find(p => {
-                            const pin = p.pin!;
-                            // Signal pins: numbers or A0-A5
-                            return /^\d+$/.test(pin) || /^A\d+$/.test(pin);
-                          }) || arduinoPins[0]; // Fallback to first pin if no signal pin
-
-                          const arduinoPin = prioritizedPin?.pin || null;
-
-                          return (
-                            <div
-                              key={comp.instanceId}
-                              className="flex items-center justify-between bg-white p-2 rounded border"
-                            >
-                              <div className="flex items-center gap-2">
-                                <div
-                                  className={`w-4 h-4 rounded-full ${pinState
-                                    ? "bg-red-500 animate-pulse shadow-lg"
-                                    : "bg-gray-300"
-                                    }`}
-                                ></div>
-                                <span className="text-sm font-medium">
-                                  {comp.name}
-                                </span>
-                                {arduinoPin && (
-                                  <span className="text-xs text-blue-600 bg-blue-100 px-2 py-1 rounded">
-                                    Pin {arduinoPin}
-                                  </span>
-                                )}
-                              </div>
-                              <div className="text-right">
-                                <div
-                                  className={`text-xs font-bold ${pinState ? "text-green-600" : "text-gray-500"
-                                    }`}
-                                >
-                                  {pinState ? "🔴 ON" : "⚫ OFF"}
-                                </div>
-                                <div className="text-xs text-gray-400">
-                                  {connectedWires.length} wire
-                                  {connectedWires.length !== 1 ? "s" : ""}
-                                </div>
-                              </div>
-                            </div>
-                          );
-                        })}
-                    </div>
-                  </div>
-
-                  {/* Code Status */}
-                  {compiledCode.code && (
-                    <div className="bg-purple-50 p-3 rounded-lg">
-                      <div className="font-semibold text-purple-800 mb-2">
-                        ⚡ Simulation:
-                      </div>
-                      <div className="space-y-1 text-sm">
-                        <div className="flex justify-between">
-                          <span>Delay:</span>
-                          <span className="font-mono text-purple-600">
-                            {compiledCode.delays && compiledCode.delays.length > 0
-                              ? compiledCode.delays[0]
-                              : compiledCode.delayMs || 1000}
-                            ms
-                          </span>
-                        </div>
-                        {compiledCode.delays &&
-                          compiledCode.delays.length > 1 && (
-                            <div className="flex justify-between">
-                              <span>All Delays:</span>
-                              <span className="font-mono text-purple-600 text-xs">
-                                {compiledCode.delays.join(", ")}ms
-                              </span>
-                            </div>
-                          )}
-                        <div className="flex justify-between">
-                          <span>Blinking:</span>
-                          <span
-                            className={`font-bold ${compiledCode.hasBlinking
-                              ? "text-green-600"
-                              : "text-gray-500"
-                              }`}
-                          >
-                            {compiledCode.hasBlinking ? "🔄 Yes" : "❌ No"}
-                          </span>
-                        </div>
-                        <div className="flex justify-between">
-                          <span>Active Pins:</span>
-                          <span className="font-mono text-blue-600">
-                            {Object.keys(compiledCode.pinStates || {}).length}
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Pin Connection Registry - NEW! */}
-                  <div className="bg-orange-50 p-3 rounded-lg border-2 border-orange-200">
-                    <div className="font-semibold text-orange-800 mb-2">
-                      🔌 Pin Connection Registry:
-                    </div>
-                    <div className="text-xs text-orange-700 mb-2">
-                      {pinConnections.length} component{pinConnections.length !== 1 ? 's' : ''} connected
-                    </div>
-                    {pinConnections.length > 0 ? (
-                      <div className="space-y-1">
-                        {pinConnections.map((conn, index) => (
-                          <div
-                            key={conn.wireId}
-                            className="bg-white p-2 rounded border border-orange-200 text-xs"
-                          >
-                            <span className="font-mono text-orange-900">
-                              {conn.componentName} → Pin {conn.arduinoPin}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    ) : (
-                      <div className="text-xs text-gray-500 italic">
-                        No components connected to Arduino pins
-                      </div>
-                    )}
-                    <div className="text-xs text-gray-500 mt-2">
-                      ℹ️ This data is logged to console for backend storage
-                    </div>
-                  </div>
-                </div>
-              </div>
-              {/* End scrollable content */}
-            </div>
-          )}
-
           {/* Water Chamber Turbidity Editor Panel */}
           {editingWaterChamber && (() => {
             const waterChamber = placedComponents.find(c => c.instanceId === editingWaterChamber);
@@ -4577,13 +5969,443 @@ export const SimulationCanvas = () => {
             );
           })()}
 
+          {/* DHT11 Temperature/Humidity Editor Panel (same style as Water Chamber) */}
+          {editingDHT11 && (() => {
+            const dht11Component = placedComponents.find(c => c.instanceId === editingDHT11);
+            if (!dht11Component) return null;
+
+            // Get temperature label
+            const getTempLabel = (temp: number) => {
+              if (temp <= 10) return { text: "Cold", color: "text-blue-400" };
+              if (temp <= 20) return { text: "Cool", color: "text-cyan-400" };
+              if (temp <= 30) return { text: "Warm", color: "text-green-400" };
+              if (temp <= 40) return { text: "Hot", color: "text-orange-400" };
+              return { text: "Very Hot", color: "text-red-500" };
+            };
+
+            // Get humidity label
+            const getHumidityLabel = (humidity: number) => {
+              if (humidity <= 30) return { text: "Dry", color: "text-yellow-400" };
+              if (humidity <= 50) return { text: "Comfortable", color: "text-green-400" };
+              if (humidity <= 70) return { text: "Humid", color: "text-blue-400" };
+              return { text: "Very Humid", color: "text-blue-600" };
+            };
+
+            const tempLabel = getTempLabel(dht11Temperature);
+            const humidityLabel = getHumidityLabel(dht11Humidity);
+
+            return (
+              <>
+                {/* Backdrop - click to close */}
+                <div
+                  className="absolute inset-0 bg-black bg-opacity-10 z-[2000]"
+                  onClick={closeDHT11Editor}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') closeDHT11Editor();
+                  }}
+                  tabIndex={0}
+                />
+
+                {/* Editing Panel - Compact size */}
+                <div
+                  className="absolute bg-gray-800 text-white rounded-lg shadow-2xl p-3 z-[2001]"
+                  style={{
+                    left: `${dht11Component.x + dht11Component.width / 2}px`,
+                    top: `${dht11Component.y - 140}px`,
+                    transform: 'translateX(-50%)',
+                    width: '260px',
+                  }}
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  {/* Header */}
+                  <div className="flex items-center justify-between mb-2 pb-1 border-b border-gray-600">
+                    <h3 className="font-bold text-sm">🌡️ DHT11 Sensor</h3>
+                    <button
+                      onClick={closeDHT11Editor}
+                      className="text-gray-400 hover:text-white text-sm"
+                    >
+                      ✕
+                    </button>
+                  </div>
+
+                  {/* Temperature Section */}
+                  <div className="mb-3">
+                    <div className="flex items-center justify-between mb-1">
+                      <span className="text-xs text-gray-300">Temperature:</span>
+                      <span className={`font-bold text-sm ${tempLabel.color}`}>
+                        {dht11Temperature.toFixed(1)}°C
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min="0"
+                      max="50"
+                      step="0.1"
+                      value={dht11Temperature}
+                      onChange={(e) => handleDHT11TemperatureChange(parseFloat(e.target.value))}
+                      className="w-full h-1.5 bg-gradient-to-r from-blue-500 via-green-400 to-red-500 rounded-lg appearance-none cursor-pointer"
+                      style={{ accentColor: '#ef4444' }}
+                    />
+                    <div className="flex justify-between text-[10px] text-gray-500 mt-0.5">
+                      <span>0°C</span>
+                      <span>25°C</span>
+                      <span>50°C</span>
+                    </div>
+                  </div>
+
+                  {/* Humidity Section */}
+                  <div className="mb-2">
+                    <div className="flex items-center justify-between mb-1">
+                      <span className="text-xs text-gray-300">Humidity:</span>
+                      <span className={`font-bold text-sm ${humidityLabel.color}`}>
+                        {dht11Humidity.toFixed(1)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min="20"
+                      max="90"
+                      step="0.1"
+                      value={dht11Humidity}
+                      onChange={(e) => handleDHT11HumidityChange(parseFloat(e.target.value))}
+                      className="w-full h-1.5 bg-gradient-to-r from-yellow-400 via-green-400 to-blue-500 rounded-lg appearance-none cursor-pointer"
+                      style={{ accentColor: '#3b82f6' }}
+                    />
+                    <div className="flex justify-between text-[10px] text-gray-500 mt-0.5">
+                      <span>20%</span>
+                      <span>55%</span>
+                      <span>90%</span>
+                    </div>
+                  </div>
+                </div>
+              </>
+            );
+          })()}
+
+          {/* DHT22 Temperature/Humidity Editor Panel (HIGH PRECISION - extended ranges) */}
+          {editingDHT22 && (() => {
+            const dht22Component = placedComponents.find(c => c.instanceId === editingDHT22);
+            if (!dht22Component) return null;
+
+            // Get temperature label (extended range for DHT22: -40 to 80°C)
+            const getTempLabel = (temp: number) => {
+              if (temp <= -20) return { text: "Frigid", color: "text-indigo-400" };
+              if (temp <= 0) return { text: "Freezing", color: "text-blue-400" };
+              if (temp <= 15) return { text: "Cold", color: "text-cyan-400" };
+              if (temp <= 25) return { text: "Comfortable", color: "text-green-400" };
+              if (temp <= 35) return { text: "Warm", color: "text-yellow-400" };
+              if (temp <= 50) return { text: "Hot", color: "text-orange-400" };
+              return { text: "Very Hot", color: "text-red-500" };
+            };
+
+            // Get humidity label (extended range for DHT22: 0-100%)
+            const getHumidityLabel = (humidity: number) => {
+              if (humidity <= 20) return { text: "Very Dry", color: "text-orange-400" };
+              if (humidity <= 40) return { text: "Dry", color: "text-yellow-400" };
+              if (humidity <= 60) return { text: "Comfortable", color: "text-green-400" };
+              if (humidity <= 80) return { text: "Humid", color: "text-blue-400" };
+              return { text: "Very Humid", color: "text-blue-600" };
+            };
+
+            const tempLabel = getTempLabel(dht22Temperature);
+            const humidityLabel = getHumidityLabel(dht22Humidity);
+
+            return (
+              <>
+                {/* Backdrop - click to close */}
+                <div
+                  className="absolute inset-0 bg-black bg-opacity-10 z-[2000]"
+                  onClick={closeDHT22Editor}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') closeDHT22Editor();
+                  }}
+                  tabIndex={0}
+                />
+
+                {/* Editing Panel - Ultra Compact */}
+                <div
+                  className="absolute bg-gray-800 text-white rounded-md shadow-xl p-1.5 z-[2001]"
+                  style={{
+                    left: `${dht22Component.x + dht22Component.width / 2}px`,
+                    top: `${dht22Component.y - 75}px`,
+                    transform: 'translateX(-50%)',
+                    width: '180px',
+                  }}
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  {/* Header */}
+                  <div className="flex items-center justify-between mb-1 pb-0.5 border-b border-gray-600">
+                    <span className="font-bold text-[10px]">🌡️ DHT22</span>
+                    <button onClick={closeDHT22Editor} className="text-gray-400 hover:text-white text-[10px]">✕</button>
+                  </div>
+
+                  {/* Temperature */}
+                  <div className="mb-1">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[9px] text-gray-400">Temp:</span>
+                      <span className={`font-bold text-[10px] ${tempLabel.color}`}>{dht22Temperature.toFixed(1)}°C</span>
+                    </div>
+                    <input
+                      type="range" min="-40" max="80" step="0.1"
+                      value={dht22Temperature}
+                      onChange={(e) => handleDHT22TemperatureChange(parseFloat(e.target.value))}
+                      className="w-full h-1 bg-gradient-to-r from-indigo-600 via-green-400 to-red-500 rounded appearance-none cursor-pointer"
+                    />
+                  </div>
+
+                  {/* Humidity */}
+                  <div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-[9px] text-gray-400">Humidity:</span>
+                      <span className={`font-bold text-[10px] ${humidityLabel.color}`}>{dht22Humidity.toFixed(1)}%</span>
+                    </div>
+                    <input
+                      type="range" min="0" max="100" step="0.1"
+                      value={dht22Humidity}
+                      onChange={(e) => handleDHT22HumidityChange(parseFloat(e.target.value))}
+                      className="w-full h-1 bg-gradient-to-r from-orange-400 via-green-400 to-blue-500 rounded appearance-none cursor-pointer"
+                    />
+                  </div>
+                </div>
+              </>
+            );
+          })()}
+
+          {/* PIR Motion Sensor Editor Panel */}
+          {editingPIR && (() => {
+            const pirComponent = placedComponents.find(c => c.instanceId === editingPIR);
+            if (!pirComponent) return null;
+
+            const pirEngine = getPIREngine();
+            const isWarmingUp = pirEngine.isWarmingUp(editingPIR);
+            const warmupProgress = pirEngine.getWarmupProgress(editingPIR);
+
+            // Get motion status label
+            const getMotionLabel = () => {
+              if (isWarmingUp) return { text: `Warming Up (${warmupProgress.toFixed(0)}%)`, color: "text-amber-400" };
+              if (pirMotionLevel >= (100 - pirSensitivity)) return { text: "🚶 MOTION!", color: "text-green-400" };
+              return { text: "No Motion", color: "text-gray-400" };
+            };
+
+            const motionLabel = getMotionLabel();
+
+            return (
+              <>
+                {/* Backdrop - click to close */}
+                <div
+                  className="absolute inset-0 bg-black bg-opacity-10 z-[2000]"
+                  onClick={closePIREditor}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') closePIREditor();
+                  }}
+                  tabIndex={0}
+                />
+
+                {/* Editing Panel - Ultra Compact */}
+                <div
+                  className="absolute bg-gray-800 text-white rounded-md shadow-xl p-1 z-[2001]"
+                  style={{
+                    left: `${pirComponent.x + pirComponent.width / 2}px`,
+                    top: `${pirComponent.y - 85}px`,
+                    transform: 'translateX(-50%)',
+                    width: '160px',
+                  }}
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  {/* Header */}
+                  <div className="flex items-center justify-between pb-0.5 border-b border-gray-600">
+                    <span className="font-bold text-[9px]">🚶 PIR Sensor</span>
+                    <button onClick={closePIREditor} className="text-gray-400 hover:text-white text-[9px]">✕</button>
+                  </div>
+
+                  {/* Mode Toggle (Human/Animal) - inline */}
+                  <div className="flex gap-0.5 mt-1">
+                    <button
+                      onClick={() => handlePIRModeChange('human')}
+                      className={`flex-1 py-0.5 rounded text-[8px] font-bold ${pirTriggerMode === 'human' ? 'bg-blue-500' : 'bg-gray-700'}`}
+                    >👤</button>
+                    <button
+                      onClick={() => handlePIRModeChange('animal')}
+                      className={`flex-1 py-0.5 rounded text-[8px] font-bold ${pirTriggerMode === 'animal' ? 'bg-green-500' : 'bg-gray-700'}`}
+                    >🐕</button>
+                    <span className={`flex-1 text-center text-[8px] font-bold py-0.5 ${motionLabel.color}`}>
+                      {pirMotionLevel >= (100 - pirSensitivity) ? '🔴' : '⚫'}
+                    </span>
+                  </div>
+
+                  {/* Motion Slider - compact */}
+                  <div className="flex items-center gap-1 mt-1">
+                    <span className="text-[7px] text-gray-400 w-6">Mov</span>
+                    <input
+                      type="range" min="0" max="100" step="1"
+                      value={pirMotionLevel}
+                      onChange={(e) => handlePIRMotionChange(parseInt(e.target.value))}
+                      className="flex-1 bg-gradient-to-r from-gray-600 to-green-500 rounded appearance-none cursor-pointer"
+                      style={{ height: '3px' }}
+                      disabled={isWarmingUp}
+                    />
+                    <span className="text-[7px] text-gray-400 w-5">{pirMotionLevel}%</span>
+                  </div>
+
+                  {/* Sensitivity Slider - compact */}
+                  <div className="flex items-center gap-1 mt-0.5">
+                    <span className="text-[7px] text-gray-400 w-6">Sens</span>
+                    <input
+                      type="range" min="10" max="100" step="5"
+                      value={pirSensitivity}
+                      onChange={(e) => handlePIRSensitivityChange(parseInt(e.target.value))}
+                      className="flex-1 bg-gradient-to-r from-gray-600 to-cyan-400 rounded appearance-none cursor-pointer"
+                      style={{ height: '3px' }}
+                    />
+                    <span className="text-[7px] text-cyan-400 w-5">{pirSensitivity}%</span>
+                  </div>
+
+                  {/* Trigger Button - small */}
+                  <button
+                    onClick={handlePIRTrigger}
+                    disabled={isWarmingUp}
+                    className={`w-full py-0.5 mt-1 rounded text-[8px] font-bold ${isWarmingUp ? 'bg-gray-700 text-gray-500' : 'bg-green-600 hover:bg-green-500'}`}
+                  >Trigger</button>
+
+                  {/* Skip Warmup Button (only during warmup) */}
+                  {isWarmingUp && (
+                    <button
+                      onClick={() => {
+                        pirEngine.skipWarmup(editingPIR);
+                        // Force re-render
+                        setPirMotionLevel(prev => prev);
+                      }}
+                      className="w-full py-1 mt-1 rounded text-[9px] bg-amber-600 hover:bg-amber-500 text-white"
+                    >
+                      ⏭️ Skip Warmup
+                    </button>
+                  )}
+                </div>
+              </>
+            );
+          })()}
+          {/* MQ-2 Gas Sensor Editor Panel */}
+          {editingMQ2 && (() => {
+            const mq2Component = placedComponents.find(c => c.instanceId === editingMQ2);
+            if (!mq2Component) return null;
+
+            const mq2Engine = getMQ2Engine();
+            const sensorState = mq2Engine.getSensorState(editingMQ2);
+            const isPreheat = sensorState?.isPreheat ?? false;
+
+            // Get gas level label
+            const getGasLabel = (ppm: number) => {
+              if (ppm < 200) return { text: "Clean", color: "text-green-400", icon: "🌿" };
+              if (ppm < 1000) return { text: "Low", color: "text-yellow-400", icon: "💨" };
+              if (ppm < 5000) return { text: "Med", color: "text-orange-400", icon: "⚠️" };
+              if (ppm < 10000) return { text: "High", color: "text-red-400", icon: "🔥" };
+              if (ppm < 50000) return { text: "Danger", color: "text-red-600", icon: "☠️" };
+              return { text: "MAX!", color: "text-red-700", icon: "💀" };
+            };
+
+            const gasLabel = getGasLabel(mq2GasPPM);
+            const gasTypes: { value: GasType; label: string }[] = [
+              { value: 'lpg', label: 'LPG' },
+              { value: 'smoke', label: 'Smoke' },
+              { value: 'methane', label: 'CH4' },
+              { value: 'hydrogen', label: 'H2' },
+              { value: 'propane', label: 'C3H8' },
+              { value: 'co', label: 'CO' },
+            ];
+
+            return (
+              <>
+                {/* Backdrop */}
+                <div
+                  className="absolute inset-0 bg-black bg-opacity-10 z-[2000]"
+                  onClick={closeMQ2Editor}
+                  onKeyDown={(e) => { if (e.key === 'Escape') closeMQ2Editor(); }}
+                  tabIndex={0}
+                />
+
+                {/* Ultra Compact Panel */}
+                <div
+                  className="absolute bg-gray-800 text-white rounded-md shadow-xl p-1.5 z-[2001]"
+                  style={{
+                    left: `${mq2Component.x + mq2Component.width / 2}px`,
+                    top: `${mq2Component.y - 95}px`,
+                    transform: 'translateX(-50%)',
+                    width: '180px',
+                  }}
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  {/* Header */}
+                  <div className="flex items-center justify-between pb-0.5 border-b border-gray-600">
+                    <span className="font-bold text-[9px]">💨 MQ-2</span>
+                    <span className={`font-bold text-[8px] ${gasLabel.color}`}>{gasLabel.icon} {gasLabel.text}</span>
+                    <button onClick={closeMQ2Editor} className="text-gray-400 hover:text-white text-[9px]">✕</button>
+                  </div>
+
+                  {/* Preheat indicator */}
+                  {isPreheat && (
+                    <div className="bg-amber-900 text-amber-300 text-[7px] text-center py-0.5 rounded mt-0.5">🔥 Preheating...</div>
+                  )}
+
+                  {/* Gas Type - inline */}
+                  <div className="flex gap-0.5 mt-1">
+                    {gasTypes.map(gas => (
+                      <button
+                        key={gas.value}
+                        onClick={() => handleMQ2GasTypeChange(gas.value)}
+                        className={`flex-1 py-0.5 rounded text-[7px] font-bold ${mq2GasType === gas.value ? 'bg-blue-500' : 'bg-gray-700 hover:bg-gray-600'}`}
+                      >{gas.label}</button>
+                    ))}
+                  </div>
+
+                  {/* Gas Level Slider */}
+                  <div className="flex items-center gap-1 mt-1">
+                    <span className="text-[7px] text-gray-400 w-5">PPM</span>
+                    <input
+                      type="range" min="0" max="100000" step="100"
+                      value={mq2GasPPM}
+                      onChange={(e) => handleMQ2GasPPMChange(parseFloat(e.target.value))}
+                      className="flex-1 bg-gradient-to-r from-green-500 via-yellow-500 to-red-600 rounded appearance-none cursor-pointer"
+                      style={{ height: '4px' }}
+                      disabled={isPreheat}
+                    />
+                    <span className={`text-[7px] w-10 text-right font-bold ${gasLabel.color}`}>{mq2GasPPM >= 1000 ? `${(mq2GasPPM / 1000).toFixed(0)}k` : mq2GasPPM}</span>
+                  </div>
+
+                  {/* Threshold Slider */}
+                  <div className="flex items-center gap-1 mt-0.5">
+                    <span className="text-[7px] text-gray-400 w-5">THR</span>
+                    <input
+                      type="range" min="100" max="10000" step="100"
+                      value={mq2Threshold}
+                      onChange={(e) => handleMQ2ThresholdChange(parseFloat(e.target.value))}
+                      className="flex-1 bg-gradient-to-r from-gray-600 to-cyan-400 rounded appearance-none cursor-pointer"
+                      style={{ height: '3px' }}
+                    />
+                    <span className="text-[7px] text-cyan-400 w-10 text-right">{mq2Threshold}</span>
+                  </div>
+
+                  {/* ADC/Status row */}
+                  {sensorState && (
+                    <div className="flex justify-between items-center bg-gray-900 rounded px-1 py-0.5 mt-1 text-[7px]">
+                      <span className="text-gray-400">ADC:<span className="text-green-400 font-mono ml-0.5">{sensorState.adcValue}</span></span>
+                      <span className="text-gray-400">V:<span className="text-yellow-400 font-mono ml-0.5">{sensorState.analogVoltage.toFixed(2)}</span></span>
+                      <span className={sensorState.digitalOutput ? 'text-red-500 font-bold' : 'text-gray-500'}>
+                        {sensorState.digitalOutput ? '🔴' : '⚫'}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              </>
+            );
+          })()}
+
           {/* Wire SVG Layer */}
           <svg
             className="absolute inset-0 pointer-events-none"
             style={{ width: "100%", height: "100%", zIndex: 1000 }}
           >
             {/* Existing wires - MANUAL ROUTING with waypoints */}
-            {wires.map((wire) => {
+            {wires.map((wire, wireIndex) => {
               const endpoints = getWireEndpoints(wire);
               if (!endpoints) return null; // Skip if components are missing
 
@@ -4591,17 +6413,50 @@ export const SimulationCanvas = () => {
               const wirePath = (wire.waypoints && wire.waypoints.length > 0)
                 ? createWaypointPath(wire)  // Manual routing with user-placed waypoints
                 : createManhattanPath(wire); // Fallback to auto-routing for old wires
+              const wireColor = marked.has(wire.startPinId) || marked.has(wire.endPinId)
+                ? "#8b5cf6"
+                : wire.color || getWireColor(wire, wireIndex);
 
               return (
                 <g key={wire.id} className="pointer-events-auto">
                   <path
                     d={wirePath}
-                    stroke="#00c853"    // Green color for all wires
-                    strokeWidth="3"
+                    stroke="rgba(15, 23, 42, 0.16)"
+                    strokeWidth="7"
                     strokeLinecap="round"
                     strokeLinejoin="round"
                     fill="none"
-                    className="cursor-pointer hover:stroke-red-500 transition-all duration-200"
+                    pointerEvents="none"
+                  />
+                  <path
+                    d={wirePath}
+                    stroke={wireColor}
+                    strokeWidth={marked.has(wire.startPinId) || marked.has(wire.endPinId) ? 4.5 : 3.5}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    fill="none"
+                    pointerEvents="none"
+                  />
+                  <path
+                    d={wirePath}
+                    stroke="white"
+                    strokeWidth="1"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    fill="none"
+                    opacity="0.42"
+                    pointerEvents="none"
+                  />
+                  <path
+                    d={wirePath}
+                    stroke="transparent"
+                    strokeWidth="14"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    fill="none"
+                    className="cursor-pointer"
+                    pointerEvents="stroke"
+                    aria-label={isSimulating ? "Circuit wire" : "Click wire to remove"}
                     onClick={(e) => {
                       if (!isSimulating) {
                         e.stopPropagation();
@@ -4609,21 +6464,10 @@ export const SimulationCanvas = () => {
                       }
                     }}
                   />
-
-                  {/* Delete button for wire (only when not simulating) */}
-                  {!isSimulating && endpoints && (
-                    <circle
-                      cx={(endpoints.startX + endpoints.endX) / 2}
-                      cy={(endpoints.startY + endpoints.endY) / 2}
-                      r="8"
-                      fill="red"
-                      className="cursor-pointer hover:fill-red-600 transition-all opacity-0 hover:opacity-100"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        removeWire(wire.id);
-                      }}
-                    />
-                  )}
+                  <circle cx={endpoints.startX} cy={endpoints.startY} r="5.5" fill="white" opacity="0.92" pointerEvents="none" />
+                  <circle cx={endpoints.endX} cy={endpoints.endY} r="5.5" fill="white" opacity="0.92" pointerEvents="none" />
+                  <circle cx={endpoints.startX} cy={endpoints.startY} r="3.5" fill={wireColor} stroke="white" strokeWidth="1" pointerEvents="none" />
+                  <circle cx={endpoints.endX} cy={endpoints.endY} r="3.5" fill={wireColor} stroke="white" strokeWidth="1" pointerEvents="none" />
                 </g>
               );
             })}
@@ -4645,62 +6489,83 @@ export const SimulationCanvas = () => {
           {/* Empty state message */}
           {placedComponents.length === 0 && (
             <div className="absolute inset-0 flex items-center justify-center">
-              <div className="text-center">
-                <div className="text-4xl mb-4">🔌</div>
-                <h2 className="text-2xl font-semibold mb-2">
-                  Start Building Your Circuit
-                </h2>
-                <p className="text-muted-foreground mb-4">
-                  Click the + button to add components from the library
+              <div className="mx-4 w-full max-w-lg rounded-2xl border bg-card/95 p-7 text-center shadow-lg backdrop-blur-sm sm:p-9">
+                <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-primary/10 text-primary">
+                  <Sparkles className="h-6 w-6" />
+                </div>
+                <p className="mb-2 text-xs font-semibold uppercase tracking-widest text-primary">Your virtual workbench</p>
+                <h2 className="mb-2 text-2xl font-semibold">What would you like to build?</h2>
+                <p className="mx-auto mb-6 max-w-md text-sm text-muted-foreground">
+                  Describe a circuit and let the design assistant place available parts and suggest connections, or choose components yourself.
                 </p>
-                <div className="flex gap-2">
-                  <Button onClick={() => setShowLibrary(true)}>
-                    <Plus className="h-4 w-4 mr-2" />
-                    Open Component Library
+                <div className="flex flex-wrap justify-center gap-2">
+                  <Button onClick={() => toggleWorkspacePanel("assistant")}>
+                    <Sparkles className="mr-2 h-4 w-4" />Describe a design
                   </Button>
-                  <Button onClick={() => setShowLibraryManager(true)} variant="outline">
-                    <Library className="h-4 w-4 mr-2" />
-                    Libraries
+                  <Button variant="outline" onClick={() => toggleWorkspacePanel("components")}>
+                    <Plus className="mr-2 h-4 w-4" />Browse components
+                  </Button>
+                  <Button variant="ghost" onClick={() => setShowLibraryManager(true)}>
+                    <Library className="mr-2 h-4 w-4" />Libraries
                   </Button>
                 </div>
               </div>
             </div>
           )}
+          </div>
         </div>
+        </section>
 
-        {/* Component Library Sidebar */}
-        {showLibrary && (
-          <ComponentLibrary
-            onClose={() => setShowLibrary(false)}
-            onAddComponent={handleAddComponent}
-          />
+        {activePanel && (
+          <aside
+            className="fixed inset-x-0 top-[68px] z-30 min-h-0 overflow-hidden border-t bg-card shadow-xl lg:static lg:h-full lg:border-l lg:border-t-0 lg:shadow-none"
+            style={{ bottom: consoleExpanded ? consoleHeight : 32 }}
+          >
+            {activePanel === "assistant" && (
+              <CircuitChat part={inspected} parts={placedComponents} open={activePanel === "assistant"}
+                apply={applyDesign} canUndo={canUndo}
+                undo={() => {if(canUndo){restoreDraft(last.before); setHistory(history.slice(0,-1));}}}
+                wires={wires} code={currentCode} focus={focusPins} highlight={setFocusPins}
+                select={inspectPart} close={() => setActivePanel(null)} />
+            )}
+            {activePanel === "components" && (
+              <ComponentLibrary onClose={() => setActivePanel(null)} onAddComponent={handleAddComponent} />
+            )}
+            {activePanel === "code" && (
+              <CodeEditor
+                value={currentCode}
+                boardName={activeStm32Profile?.name ?? (isEsp32Target ? "ESP32 DevKit V1" : "Arduino UNO")}
+                compilerOutput={compilerOutput}
+                simulationScreenshot={simulationScreenshot}
+                runRequestId={esp32RunRequestId}
+                onClose={() => setActivePanel(null)}
+                onCompile={async (code, run) => {
+                  setCurrentCode(code);
+                  console.log('🎮 CodeEditor onCompile: Starting compilation...');
+                  if (run && (isEsp32Target || isStm32Target)) setEsp32RunInProgress(true);
+                  try {
+                    const success = await handleUploadCode(code, run);
+                    console.log('🎮 CodeEditor onCompile: Compilation result:', success);
+                    return success;
+                  } finally {
+                    if (run && (isEsp32Target || isStm32Target)) setEsp32RunInProgress(false);
+                  }
+                }}
+                onCodeChange={(code) => {
+                  setCurrentCode(code);
+                  setCompilerOutput("");
+                  setSimulationScreenshot(null);
+                }}
+              />
+            )}
+          </aside>
         )}
+      </main>
 
-        {/* Library Manager Modal */}
-        <LibraryManager
-          isOpen={showLibraryManager}
-          onClose={() => setShowLibraryManager(false)}
-        />
-
-        {/* Code Editor Sidebar */}
-        {showCodeEditor && (
-          <CodeEditor
-            value={currentCode}
-            onClose={() => setShowCodeEditor(false)}
-            onCompile={async (code) => {
-              setCurrentCode(code);
-              console.log('🎮 CodeEditor onCompile: Starting compilation...');
-              const success = await handleUploadCode(code);
-              console.log('🎮 CodeEditor onCompile: Compilation result:', success);
-              // Don't show toast here - executeCodeWithCompiler already shows it
-            }}
-            onCodeChange={(code) => {
-              setCurrentCode(code);
-              // Don't compile on every keystroke - only save the code
-            }}
-          />
-        )}
-      </div>
+      <LibraryManager
+        isOpen={showLibraryManager}
+        onClose={() => setShowLibraryManager(false)}
+      />
 
       {/* Serial Monitor at bottom */}
       <DebugConsole

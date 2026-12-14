@@ -65,6 +65,10 @@ export class TurbidityEngine {
         }, 50); // refresh every 50ms
     }
 
+    setVoltageUpdateCallback(callback?: (analogPin: number, voltage: number) => void): void {
+        this.onVoltageUpdate = callback;
+    }
+
     /**
      * Register a turbidity probe with sensor module
      */
@@ -294,6 +298,8 @@ export function getTurbidityEngine(
 ): TurbidityEngine {
     if (!turbidityEngine) {
         turbidityEngine = new TurbidityEngine(onVoltageUpdate);
+    } else if (onVoltageUpdate) {
+        turbidityEngine.setVoltageUpdateCallback(onVoltageUpdate);
     }
     return turbidityEngine;
 }

@@ -1,14 +1,16 @@
 const express = require('express');
 const mongoose = require('mongoose');
 const cors = require('cors');
+const path = require('path');
 const compiler = require('./compiler/ArduinoCompiler');
-require('dotenv').config();
+require('dotenv').config({ path: path.join(__dirname, '.env') });
 
 const app = express();
 const PORT = process.env.PORT || 3001;
 
 // Middleware
 app.use(cors());
+app.use('/api/tutor', require('./routes/tutor'));
 app.use(express.json({ limit: '50mb' })); // Allow large circuit data
 
 // MongoDB Connection
@@ -233,6 +235,48 @@ app.post('/api/compile', async (req, res) => {
     }
 });
 
+// Compile ESP32 Arduino firmware and stream the merged flash image to clients
+// that support ESP32 firmware upload.
+app.post('/api/firmware/esp32', async (req, res) => {
+    const { code } = req.body || {};
+    if (typeof code !== 'string' || !code.trim()) {
+        return res.status(400).json({ success: false, error: 'Write an ESP32 sketch before running the circuit.' });
+    }
+
+    try {
+        const build = await compiler.compileArduinoCode(code, 'esp32:esp32:esp32');
+        if (!build.success) {
+            return res.status(400).json({
+                success: false,
+                stage: 'compile',
+                error: build.error || (Array.isArray(build.errors) ? build.errors.join('\n') : 'ESP32 compilation failed.'),
+                errors: build.errors || [],
+                warnings: build.warnings || [],
+            });
+        }
+
+        const firmwarePath = build.metadata?.mergedFirmwarePath;
+        if (!firmwarePath) {
+            return res.status(500).json({ success: false, stage: 'firmware', error: 'The compiler did not provide a merged ESP32 flash image.' });
+        }
+
+        res.setHeader('Content-Type', 'application/octet-stream');
+        res.setHeader('Content-Disposition', 'attachment; filename="arduino-light-lab-esp32.bin"');
+        res.setHeader('X-Firmware-Size', String(build.metadata.mergedFirmwareSize || 0));
+        res.setHeader('X-Board', build.metadata.board || 'esp32:esp32:esp32');
+        res.setHeader('X-Build-Warnings', encodeURIComponent(JSON.stringify(build.warnings || [])));
+        return res.sendFile(firmwarePath, (error) => {
+            if (error && !res.headersSent) {
+                console.error('❌ Could not stream ESP32 firmware:', error.message);
+                res.status(500).json({ success: false, stage: 'firmware', error: 'Could not stream the compiled ESP32 flash image.' });
+            }
+        });
+    } catch (error) {
+        console.error('❌ ESP32 firmware build failed:', error.message);
+        return res.status(500).json({ success: false, stage: 'firmware', error: error.message });
+    }
+});
+
 // ============== LIBRARY MANAGER ROUTES ==============
 
 const libraryRoutes = require('./routes/libraries');
@@ -267,7 +311,7 @@ app.delete('/api/projects/:id', async (req, res) => {
 });
 
 // Start server
-app.listen(PORT, () => {
+app.listen(Number(PORT), process.env.LAB_HOST || '127.0.0.1', () => {
     console.log(`🚀 Backend server running on http://localhost:${PORT}`);
     console.log(`📂 MongoDB: ${MONGODB_URI}`);
 });

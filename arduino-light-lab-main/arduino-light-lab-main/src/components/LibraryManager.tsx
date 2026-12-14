@@ -146,11 +146,11 @@ export const LibraryManager: React.FC<LibraryManagerProps> = ({ isOpen, onClose 
     if (!isOpen) return null;
 
     return (
-        <div className="fixed inset-0 bg-white/60 backdrop-blur-sm flex items-center justify-center z-50">
-            <div className="bg-white dark:bg-gray-800 rounded-lg shadow-xl w-full max-w-3xl max-h-[80vh] flex flex-col">
+        <div className="fixed inset-0 z-[3000] flex items-center justify-center bg-slate-50 backdrop-blur-sm">
+            <div role="dialog" aria-modal="true" aria-labelledby="library-manager-title" className="w-full max-w-3xl max-h-[80vh] flex flex-col rounded-lg bg-white shadow-xl dark:bg-gray-800">
                 {/* Header */}
                 <div className="flex items-center justify-between p-4 border-b">
-                    <h2 className="text-xl font-bold flex items-center gap-2">
+                    <h2 id="library-manager-title" className="text-xl font-bold flex items-center gap-2">
                         <Package className="w-5 h-5" />
                         Library Manager
                     </h2>

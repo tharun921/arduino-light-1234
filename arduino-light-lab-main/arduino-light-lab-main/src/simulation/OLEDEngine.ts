@@ -325,7 +325,7 @@ class OLEDInstance {
      * Process SSD1306 commands
      * Reference: SSD1306 datasheet Table 9-1
      */
-    private processCommands(bytes: number[]): void {
+    public processCommands(bytes: number[]): void {
         let i = 0;
 
         while (i < bytes.length) {
@@ -479,6 +479,10 @@ class OLEDInstance {
 
             i++;
         }
+
+        // Emit update after processing commands so the UI reflects state changes
+        // (e.g., Display ON/OFF, inversion, contrast changes)
+        OLEDEngine.getInstance().emitUpdate(this.instanceId);
     }
 
     /**
@@ -531,7 +535,7 @@ class OLEDInstance {
     /**
      * Process display data (writes to GDDRAM)
      */
-    private processDisplayData(bytes: number[]): void {
+    public processDisplayData(bytes: number[]): void {
         for (const byte of bytes) {
             this.writeToGDDRAM(byte);
         }
@@ -622,11 +626,10 @@ class OLEDInstance {
                     const row = page * 8 + bit;
                     const isOn = (byte & (1 << bit)) !== 0;
 
-                    // Apply segment remap if enabled
-                    const x = this.state.segmentRemap ? (127 - col) : col;
-
-                    // Apply COM scan direction
-                    const y = this.state.comOutputScanDirection ? (63 - row) : row;
+                    // Convert the controller's physical scan mapping back to
+                    // Adafruit GFX's logical top-left screen coordinates.
+                    const x = this.state.segmentRemap ? col : (127 - col);
+                    const y = this.state.comOutputScanDirection ? row : (63 - row);
 
                     if (x >= 0 && x < 128 && y >= 0 && y < 64) {
                         // Apply inversion if set
@@ -644,6 +647,21 @@ class OLEDInstance {
             textColor: this.state.textColor,
             rotation: this.state.rotation,
         };
+    }
+
+    /** Replace the visible framebuffer with a row-major SSD1306 picture from
+     * an external emulator. The emulator frame is 128x64, MSB-first, one bit
+     * per pixel, matching the SSD1306 part's rendering contract. */
+    loadFramebuffer(frame: Uint8Array): void {
+        if (frame.length < 1024) return;
+        this.state.gddram.fill(0);
+        for (let y = 0; y < 64; y += 1) {
+            for (let x = 0; x < 128; x += 1) {
+                const lit = (frame[y * 16 + (x >> 3)] >> (7 - (x & 7))) & 1;
+                if (lit) this.state.gddram[(y >> 3) * 128 + x] |= 1 << (y & 7);
+            }
+        }
+        this.state.displayEnabled = true;
     }
 
     /**
@@ -805,6 +823,121 @@ class OLEDInstance {
                 }
             }
         }
+    }
+
+    /**
+     * Draw a rounded rectangle outline
+     */
+    drawRoundRect(x: number, y: number, w: number, h: number, r: number, on: boolean = true): void {
+        // Draw the four edges (excluding corners)
+        this.drawLine(x + r, y, x + w - r - 1, y, on);             // Top
+        this.drawLine(x + r, y + h - 1, x + w - r - 1, y + h - 1, on); // Bottom
+        this.drawLine(x, y + r, x, y + h - r - 1, on);             // Left
+        this.drawLine(x + w - 1, y + r, x + w - 1, y + h - r - 1, on); // Right
+
+        // Draw four corners using circle quadrants
+        this.drawCorner(x + r, y + r, r, 1, on);           // Top-left
+        this.drawCorner(x + w - r - 1, y + r, r, 2, on);   // Top-right
+        this.drawCorner(x + w - r - 1, y + h - r - 1, r, 4, on); // Bottom-right
+        this.drawCorner(x + r, y + h - r - 1, r, 8, on);   // Bottom-left
+    }
+
+    /**
+     * Draw a filled rounded rectangle
+     */
+    fillRoundRect(x: number, y: number, w: number, h: number, r: number, on: boolean = true): void {
+        // Fill center
+        this.fillRect(x + r, y, w - 2 * r, h, on);
+        // Fill left and right side rectangles (between corners)
+        this.fillRect(x, y + r, r, h - 2 * r, on);
+        this.fillRect(x + w - r, y + r, r, h - 2 * r, on);
+        // Fill four corners
+        this.fillCorner(x + r, y + r, r, 1, on);
+        this.fillCorner(x + w - r - 1, y + r, r, 2, on);
+        this.fillCorner(x + w - r - 1, y + h - r - 1, r, 4, on);
+        this.fillCorner(x + r, y + h - r - 1, r, 8, on);
+    }
+
+    /**
+     * Draw a corner arc (used by drawRoundRect)
+     * quadrant: 1=top-left, 2=top-right, 4=bottom-right, 8=bottom-left
+     */
+    private drawCorner(cx: number, cy: number, r: number, quadrant: number, on: boolean): void {
+        let px = r;
+        let py = 0;
+        let err = 0;
+
+        while (px >= py) {
+            if (quadrant & 1) { this.setPixel(cx - px, cy - py, on); this.setPixel(cx - py, cy - px, on); }
+            if (quadrant & 2) { this.setPixel(cx + px, cy - py, on); this.setPixel(cx + py, cy - px, on); }
+            if (quadrant & 4) { this.setPixel(cx + px, cy + py, on); this.setPixel(cx + py, cy + px, on); }
+            if (quadrant & 8) { this.setPixel(cx - px, cy + py, on); this.setPixel(cx - py, cy + px, on); }
+
+            py++;
+            err += 1 + 2 * py;
+            if (2 * (err - px) + 1 > 0) {
+                px--;
+                err += 1 - 2 * px;
+            }
+        }
+    }
+
+    /**
+     * Fill a corner arc (used by fillRoundRect)
+     */
+    private fillCorner(cx: number, cy: number, r: number, quadrant: number, on: boolean): void {
+        let px = r;
+        let py = 0;
+        let err = 0;
+
+        while (px >= py) {
+            if (quadrant & 1) { this.drawLine(cx, cy - py, cx - px, cy - py, on); this.drawLine(cx, cy - px, cx - py, cy - px, on); }
+            if (quadrant & 2) { this.drawLine(cx, cy - py, cx + px, cy - py, on); this.drawLine(cx, cy - px, cx + py, cy - px, on); }
+            if (quadrant & 4) { this.drawLine(cx, cy + py, cx + px, cy + py, on); this.drawLine(cx, cy + px, cx + py, cy + px, on); }
+            if (quadrant & 8) { this.drawLine(cx, cy + py, cx - px, cy + py, on); this.drawLine(cx, cy + px, cx - py, cy + px, on); }
+
+            py++;
+            err += 1 + 2 * py;
+            if (2 * (err - px) + 1 > 0) {
+                px--;
+                err += 1 - 2 * px;
+            }
+        }
+    }
+
+    /**
+     * Draw a filled triangle (using scanline fill)
+     */
+    fillTriangle(x0: number, y0: number, x1: number, y1: number, x2: number, y2: number, on: boolean = true): void {
+        // Sort vertices by y-coordinate
+        let pts = [{x: x0, y: y0}, {x: x1, y: y1}, {x: x2, y: y2}];
+        pts.sort((a, b) => a.y - b.y);
+        const [a, b, c] = pts;
+
+        // Scanline fill
+        for (let scanY = a.y; scanY <= c.y; scanY++) {
+            let xStart: number, xEnd: number;
+
+            if (scanY < b.y) {
+                // Upper part: between a-b and a-c edges
+                xStart = a.x + ((scanY - a.y) * (b.x - a.x)) / Math.max(1, b.y - a.y);
+                xEnd = a.x + ((scanY - a.y) * (c.x - a.x)) / Math.max(1, c.y - a.y);
+            } else {
+                // Lower part: between b-c and a-c edges
+                xStart = b.x + ((scanY - b.y) * (c.x - b.x)) / Math.max(1, c.y - b.y);
+                xEnd = a.x + ((scanY - a.y) * (c.x - a.x)) / Math.max(1, c.y - a.y);
+            }
+
+            if (xStart > xEnd) [xStart, xEnd] = [xEnd, xStart];
+            this.drawLine(Math.round(xStart), scanY, Math.round(xEnd), scanY, on);
+        }
+    }
+
+    /**
+     * Draw a single pixel (alias for setPixel, matches Adafruit GFX API)
+     */
+    drawPixel(x: number, y: number, on: boolean = true): void {
+        this.setPixel(x, y, on);
     }
 
     /**
@@ -1087,6 +1220,7 @@ class OLEDInstance {
     /**
      * Display text from Arduino code
      * This is called when we parse display.print() from the sketch
+     * Note: Does NOT clear the display first - call clearDisplay() before if needed
      */
     displayParsedText(text: string, scale: number = 1): void {
         this.forceEnable();
@@ -1096,6 +1230,30 @@ class OLEDInstance {
         this.drawText(text, 4, 4, scale);
 
         console.log(`🖥️ OLED ${this.instanceId}: Displaying parsed text: "${text}"`);
+        OLEDEngine.getInstance().emitUpdate(this.instanceId);
+    }
+
+    /**
+     * Display multiple text items at specific positions
+     * This enables proper multi-line layouts from parsed Arduino code
+     */
+    displayMultiText(items: { text: string; x: number; y: number; scale: number }[]): void {
+        this.forceEnable();
+        this.state.gddram.fill(0); // Clear display once
+
+        for (const item of items) {
+            this.drawText(item.text, item.x, item.y, item.scale);
+        }
+
+        console.log(`🖥️ OLED ${this.instanceId}: Displaying ${items.length} text items`);
+        OLEDEngine.getInstance().emitUpdate(this.instanceId);
+    }
+
+    /**
+     * Clear the display RAM without disabling it
+     */
+    clearDisplay(): void {
+        this.state.gddram.fill(0);
         OLEDEngine.getInstance().emitUpdate(this.instanceId);
     }
 
@@ -1205,6 +1363,15 @@ class OLEDEngine {
     getDisplayBuffer(instanceId: string): OLEDDisplayBuffer | null {
         const oled = this.oledInstances.get(instanceId);
         return oled ? oled.getDisplayBuffer() : null;
+    }
+
+    /** Feed a rendered frame from the ESP32 peripheral co-simulator to the
+     * existing OLED view used by the circuit canvas. */
+    setFramebuffer(instanceId: string, frame: Uint8Array): void {
+        const oled = this.oledInstances.get(instanceId);
+        if (!oled || frame.length < 1024) return;
+        oled.loadFramebuffer(frame);
+        this.emitUpdate(instanceId);
     }
 
     /**
@@ -1432,6 +1599,74 @@ class OLEDEngine {
     }
 
     /**
+     * Draw a rounded rectangle outline on all registered OLEDs
+     */
+    drawRoundRectAll(x: number, y: number, w: number, h: number, r: number, on: boolean = true): void {
+        this.oledInstances.forEach((oled, instanceId) => {
+            (oled as any).forceEnable?.();
+            (oled as any).drawRoundRect?.(x, y, w, h, r, on);
+            this.emitUpdate(instanceId);
+        });
+    }
+
+    /**
+     * Draw a filled rounded rectangle on all registered OLEDs
+     */
+    fillRoundRectAll(x: number, y: number, w: number, h: number, r: number, on: boolean = true): void {
+        this.oledInstances.forEach((oled, instanceId) => {
+            (oled as any).forceEnable?.();
+            (oled as any).fillRoundRect?.(x, y, w, h, r, on);
+            this.emitUpdate(instanceId);
+        });
+    }
+
+    /**
+     * Draw a filled triangle on all registered OLEDs
+     */
+    fillTriangleAll(x0: number, y0: number, x1: number, y1: number, x2: number, y2: number, on: boolean = true): void {
+        this.oledInstances.forEach((oled, instanceId) => {
+            (oled as any).forceEnable?.();
+            (oled as any).fillTriangle?.(x0, y0, x1, y1, x2, y2, on);
+            this.emitUpdate(instanceId);
+        });
+    }
+
+    /**
+     * Draw a single pixel on all registered OLEDs
+     */
+    drawPixelAll(x: number, y: number, on: boolean = true): void {
+        this.oledInstances.forEach((oled, instanceId) => {
+            (oled as any).forceEnable?.();
+            (oled as any).drawPixel?.(x, y, on);
+            this.emitUpdate(instanceId);
+        });
+    }
+
+    /**
+     * Display multiple text items at specific positions on all registered OLEDs
+     * Enables proper multi-line layouts from parsed Arduino code
+     */
+    displayMultiTextAll(items: { text: string; x: number; y: number; scale: number }[]): void {
+        console.log(`🖥️ OLED Engine: Displaying ${items.length} text items on all displays`);
+        this.oledInstances.forEach((oled) => {
+            (oled as any).displayMultiText?.(items);
+        });
+    }
+
+    /**
+     * Clear display RAM on all registered OLEDs (without disabling)
+     */
+    clearDisplayAll(): void {
+        this.oledInstances.forEach((oled, instanceId) => {
+            (oled as any).forceEnable?.();
+            (oled as any).clearDisplay?.();
+        });
+    }
+
+    /**
+    // receiveI2CData is defined above (line ~1406) with proper bit masking and emitUpdate support
+
+    /**
      * Invert display on all registered OLEDs
      */
     invertDisplayAll(invert: boolean): void {
@@ -1601,8 +1836,53 @@ class OLEDEngine {
         if (this.scrollAnimationId) {
             clearInterval(this.scrollAnimationId);
             this.scrollAnimationId = null;
-            console.log('🖥️ OLED Engine: Scrolling stopped');
         }
+    }
+
+    // ═══════════════════════════════════════════════════════════════════
+    // Shape Animation Support (for animated drawing in loop())
+    // ═══════════════════════════════════════════════════════════════════
+    private shapeAnimationId: number | null = null;
+
+    /**
+     * Start a shape animation loop.
+     * The frameCallback is called every intervalMs and should draw one frame.
+     */
+    startShapeAnimation(frameCallback: () => void, intervalMs: number = 50): void {
+        this.stopShapeAnimation();
+        frameCallback(); // Draw first frame immediately
+        this.shapeAnimationId = window.setInterval(frameCallback, intervalMs) as unknown as number;
+        console.log(`🖥️ OLED Engine: Shape animation started (${intervalMs}ms interval)`);
+    }
+
+    /**
+     * Stop shape animation
+     */
+    stopShapeAnimation(): void {
+        if (this.shapeAnimationId) {
+            clearInterval(this.shapeAnimationId);
+            this.shapeAnimationId = null;
+        }
+    }
+
+    /**
+     * Stop ALL animations (scroll + shape)
+     */
+    stopAllAnimations(): void {
+        this.stopScrolling();
+        this.stopShapeAnimation();
+    }
+
+    /**
+     * Draw one animation frame: clear display, run drawing commands, emit update
+     */
+    drawAnimationFrame(drawFn: (oled: any) => void): void {
+        this.oledInstances.forEach((oled, instanceId) => {
+            (oled as any).forceEnable?.();
+            (oled as any).state.gddram.fill(0); // Clear
+            drawFn(oled);
+            this.emitUpdate(instanceId);
+        });
     }
 }
 

@@ -1,0 +1,202 @@
+\documentclass[conference,a4paper]{IEEEtran}
+
+\usepackage{cite}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{url}
+\usepackage{microtype}
+\graphicspath{{figures/}}
+
+\title{Arduino Light Lab}
+
+\author{\IEEEauthorblockN{Ashish Verma, Vaka Tharun Vardhan Reddy, Varun Sai Reddy,\\
+Raghavendra, Tharun, Rajinikanth, and Raviteja}
+\IEEEauthorblockA{[Department or School], [University], [City, Country]\\
+Emails: [replace with verified author email addresses]}}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Arduino Light Lab is a web-based workspace for assembling microcontroller circuits, preparing sketches, and exploring virtual environments before building with physical components. The current project includes an Arduino Uno compile and AVR browser-execution path, an ESP32 DevKit V1 and Arduino CLI compile target, and a first-party source-level ESP32 sketch runtime. The runtime supports a limited setup()/loop() subset with multiple GPIO outputs, delays, Serial output, simple digital inputs, and analog inputs from selected modeled sensors; it does not execute the compiled Xtensa firmware or support every component library. The project also includes a component catalog and traffic-control, soil-moisture, and ultrasonic-distance environments. A deterministic component guide works offline; optional generative explanations and custom circuit proposals require a locally configured Ollama model. This paper distinguishes compilation from execution and virtual sensor models from hardware measurements. Its contribution is the integration of circuit construction, contextual guidance, and scenario-linked learning views; it does not claim a new processor simulator or AI algorithm. The submitted traffic screenshots provide qualitative implementation evidence, while quantitative timing, sensor-accuracy, hardware-comparison, and user-study results have not yet been collected. A reproducible validation plan is specified for this future work.
+\end{abstract}
+
+\begin{IEEEkeywords}
+microcontroller simulation, Arduino, ESP32, web-based virtual laboratory, circuit design, component guidance
+\end{IEEEkeywords}
+
+\section{Introduction}
+Microcontroller-based electronics are used in engineering education to connect sensors, actuators, and displays to programmable boards. Learning these systems often requires access to physical components, which may be limited in cost, quantity, or availability. Virtual laboratories can provide a place to plan a circuit and inspect its behavior before a learner builds it with hardware. A recent meta-analysis reports that virtual laboratories can support engineering education while complementing hands-on laboratory work \cite{li2024virtual}.
+
+Browser-based tools such as Wokwi and Autodesk Tinkercad Circuits already let users assemble and simulate supported circuits online \cite{wokwi,tinkercad}. Arduino Light Lab follows a related workflow: select components, wire the circuit, edit a sketch, and open a scenario environment that helps explain how the circuit is intended to behave. The project is aimed at a practical learning sequence: design online first, understand the component connections, then reproduce the circuit with real components.
+
+The work reported here is a platform implementation contribution. It brings a circuit canvas, component information, code compilation, a supported Arduino Uno runtime, optional local AI guidance, and sensor-specific virtual scenes into one workspace. This is an integration and learning-workflow contribution, not a claim that the underlying AVR emulator, AI model, or traffic-control algorithm is new. The paper documents what is present in the reviewed project, addresses timing and comparison limitations, and sets out experiments needed before accuracy or hardware-equivalence claims can be made.
+
+\section{Related Work}
+\subsection{Online Web-Based Arduino Simulators}
+Wokwi documents web simulation for several supported microcontroller boards, including ESP32. Tinkercad Circuits provides browser-based circuit design and code simulation for supported Arduino projects \cite{wokwi,tinkercad}. These tools establish existing online circuit-design and simulation workflows. This paper does not rank them by component count, accuracy, or performance because no matched experiments were conducted.
+
+\subsection{Desktop and Professional Simulation Software}
+Desktop circuit environments such as Proteus and SimulIDE provide other approaches to circuit construction and simulation \cite{proteus,simulide}. Their supported features and usage conditions vary by version. They are included here as context only; the present work contains no controlled comparison with these products.
+
+\subsection{Virtual Laboratories and AI-Assisted Design}
+Research on virtual laboratories examines their use as a complement to physical experimentation in engineering education \cite{li2024virtual}. Work on AI-assisted circuit generation also explores using language models to create circuit representations from descriptions \cite{analogcoder}. Such studies motivate accessible design assistance, but their reported outcomes do not establish the effectiveness of the Arduino Light Lab tutor.
+
+The narrower design objective of Arduino Light Lab is to connect the circuit workspace to a relevant virtual environment and show component-specific pin and wiring information in the same learning workflow. The current implementation is a prototype of that workflow. Its educational value and comparative advantage remain to be measured.
+
+\section{System Architecture}
+Arduino Light Lab is organized around the browser workspace, compilation and optional tutor services, and board-specific simulation behavior. Fig.~\ref{fig:architecture} summarizes the implemented boundary between the Arduino Uno runtime and ESP32 compilation target.
+
+\begin{figure}[!t]
+\centering
+\footnotesize
+\setlength{\fboxsep}{4pt}
+\fbox{\begin{minipage}{0.91\columnwidth}
+\centering
+\textbf{Browser workspace}\\
+Circuit canvas $\cdot$ component catalog $\cdot$ sketch editor\\
+Traffic, soil-moisture, and ultrasonic environments\\[3pt]
+$\Downarrow$\\[3pt]
+\textbf{Backend services}\\
+Arduino CLI compilation for Uno and ESP32\\
+Optional local Ollama tutor\\[3pt]
+$\Downarrow$\\[3pt]
+\textbf{Board-specific behavior}\\
+Uno: AVR8js browser execution and component views\\
+ESP32: Arduino CLI build; first-party source-level sketch runtime
+\end{minipage}}
+\caption{Current platform architecture and board-specific execution scope.}
+\label{fig:architecture}
+\end{figure}
+
+\subsection{Component Library and Circuit Design}
+The circuit canvas stores placed components, their pins, and the wires between them. The library is organized into sensors, displays, actuators, communication modules, basic components, and power parts. Each catalog entry provides visual and pin metadata used by the canvas and the offline component guide. The library can be extended in the project source; catalog size is version-dependent and is not treated as an experimental result in this paper.
+
+\subsection{Microcontroller Simulation}
+The Arduino Uno path compiles a sketch through Arduino CLI and can execute supported ATmega328P machine code in the browser using AVR8js \cite{avr8js,arduinoCli}. Project code observes processor and pin state to update virtual components. This runtime scope applies to the supported Uno path; it does not imply that every component model or timing-sensitive library has been validated.
+
+\subsection{ESP32 Build and Simulation Scope}
+The workspace contains an ESP32 DevKit V1 board illustration and pin map. The backend selects the ESP32 Arduino target \texttt{esp32:esp32:esp32} for compilation when that board is selected. After compilation, a first-party source-level runtime interprets a limited setup()/loop() subset and sends GPIO output states to the circuit view and compatible component engines. It currently supports multiple GPIO outputs, delays, Serial calls, simple digitalRead/analogRead expressions, wired-button input, analog values from selected sensor models, and high-level text operations for a bundled LiquidCrystal_I2C library. These LCD calls update the virtual display model without emulating SDA/SCL bus timing. Unsupported control flow or APIs are rejected. It does not execute the generated Xtensa firmware or model the complete ESP32 chip, and no physical USB upload is claimed. STM32 support is not claimed in this revision.
+
+\subsection{Component Guidance}
+The offline component guide can use catalog and wiring information to explain a selected part. Generative explanations and custom circuit proposals are optional: the backend requires a configured local Ollama model and sends the request to the local chat API \cite{ollama}. Context can include the selected component, current wires, other parts, and a bounded sketch excerpt. Generated content is a proposal; it is not automatically verified against every datasheet, compiled, or run. No tutor factuality or learning-outcome study is reported.
+
+\section{Implementation}
+\subsection{Frontend Development}
+The interface is implemented with React and TypeScript. The workspace presents the circuit canvas, component catalog, code editor, compiler controls, and environment pages. The traffic environment offers one-road and four-way layouts, automatic and driver-control modes, signal status, and sensor-placement controls. Soil-moisture and ultrasonic pages provide focused virtual environments for changing sensor inputs.
+
+\subsection{Compilation and Execution}
+Arduino CLI compiles the selected sketch for the chosen fully qualified board name. For the Uno, the generated AVR firmware can be loaded into the browser execution path. For the ESP32, Arduino CLI compiles the sketch and the first-party source-level runtime interprets its supported statements to drive GPIO and Serial output. The generated Xtensa binary is not executed. Runtime observations and figures in this paper concern the Uno traffic example unless explicitly stated otherwise.
+
+\subsection{Timer0 Timing}
+For a 16~MHz ATmega328P clock and Timer0 prescaler of 64, each timer tick is 4~$\mu$s, and 256 ticks span 1.024~ms. The standard Arduino AVR core compensates for the 0.024~ms fractional remainder with an accumulator in its Timer0 overflow routine \cite{avrCore,microchip}. The current project emulator increments an overflow counter and computes milliseconds as $\lfloor n\times1.024\rfloor$, where $n$ is the number of overflows. It does not implement the same fractional-carry sequence as the standard core. Therefore, the presence of a \texttt{millis()} and \texttt{delay()} path is an implementation fact, not a measurement of accuracy or long-run drift.
+
+\subsection{Timer1 Servo Interpretation}
+The project servo path interprets Timer1 values using a nominal 20~ms frame when \texttt{ICR1}=40000. At 16~MHz with a /8 prescaler, the timer tick is 0.5~$\mu$s. The configured control-register values select Fast PWM mode 14 with \texttt{ICR1} as TOP, although older source comments incorrectly described this as phase-correct mode 10. Under the project frame assumption, the pulse calculation is
+\begin{equation}
+ t_{\mathrm{pulse}}=\frac{\mathrm{OCR1A}}{\mathrm{ICR1}}\,20{,}000~\mu\mathrm{s}.
+\end{equation}
+For example, \texttt{OCR1A}=3000 yields a nominal 1500~$\mu$s pulse. The visual model accepts pulse widths from 500 to 2500~$\mu$s, clamps the value to 1000--2000~$\mu$s, and maps that interval linearly to 0--180 degrees. This is the project's simplified display rule; it is not a calibrated physical servo response. Timer1 waveform generation still requires logic-analyzer validation.
+
+\subsection{Component Engines and Virtual Environments}
+Component engines observe output state and update the corresponding visual representation. The traffic environment models vehicles approaching a signalized intersection and links vehicle movement to the displayed signal phase. The IR and ultrasonic readings are generated by virtual scene models. The soil-moisture control maps a virtual moisture setting to an analog value, while the ultrasonic environment models echo time from a selected distance. These environment outputs explain the software model; they are not readings from physical sensors.
+
+\section{Results and Discussion}
+\subsection{Component Catalog}
+The catalog contains examples across the categories shown in Table~\ref{tab:components}. The list is representative rather than a fixed total because the project library changes over time.
+
+\begin{table}[!t]
+\caption{Component Library Categories and Examples}
+\label{tab:components}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}p{0.25\columnwidth}p{0.62\columnwidth}@{}}
+\toprule
+Category & Representative components \\
+\midrule
+Sensors & DHT11/DHT22, HC-SR04, PIR, LDR, IR, soil-moisture, turbidity \\
+Displays & LCD 16$\times$2, OLED 128$\times$64, seven-segment, LED matrix, TFT \\
+Actuators & SG90 servo, DC motor, stepper motor, buzzer, relay \\
+Communication & HC-05, ESP8266, NRF24L01, RFID RC522 \\
+Basic parts & LEDs, RGB LED, push button, potentiometer, keypad, resistors \\
+Power parts & Voltage regulator, 5~V and 3.3~V rails, ground rail \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Traffic Management Demonstrator}
+The traffic design uses an Arduino Uno, six signal LEDs with series resistors, an IR detector, and an HC-SR04. Table~\ref{tab:trafficpins} records the default pin map generated by the built-in traffic recipe. The author-provided circuit workspace also includes an OLED display as an additional part. The circuit workspace and its separate running environment are shown in Figs.~\ref{fig:traffic-circuit} and~\ref{fig:traffic-scene}, respectively.
+
+\begin{table}[!t]
+\caption{Default Pin Map for the Traffic Recipe}
+\label{tab:trafficpins}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}p{0.32\columnwidth}p{0.55\columnwidth}@{}}
+\toprule
+Circuit group & Arduino Uno connection \\
+\midrule
+North/south LEDs & Red D10, yellow D9, green D8; each anode through 220~$\Omega$, cathodes to GND \\
+East/west LEDs & Red D13, yellow D12, green D11; each anode through 220~$\Omega$, cathodes to GND \\
+IR detector & OUT D2; VCC to 5~V and GND to common ground \\
+HC-SR04 & TRIG D3, ECHO D4; VCC to 5~V and GND to common ground \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The generated sketch sequences green, yellow, and all-red phases. Its example intervals are 6~s green, 1~s yellow, and 0.5~s all-red; the north/south green may be extended when the modeled sensor input requests it. These are example program settings, not traffic-engineering timings. The full submitted circuit screenshot reports “Build succeeded” in the Uno IDE; the one-column crop focuses on the canvas. Together, the figures document the wiring view and scenario view, but they do not establish hardware accuracy.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth,height=2.0in,keepaspectratio]{traffic-circuit.png}
+\caption{Traffic circuit workspace captured with 16 parts and 29 wires. The submitted full screenshot reports a successful Uno build; this one-column crop emphasizes the circuit canvas.}
+\label{fig:traffic-circuit}
+\end{figure}
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth,height=2.0in,keepaspectratio]{traffic-running.png}
+\caption{Four-way traffic environment in a green phase, with a live-output marker, vehicles, signal heads, sensors, and controller cabinet. This is a virtual scene, not a physical traffic measurement.}
+\label{fig:traffic-scene}
+\end{figure}
+
+\subsection{Validation Status}
+The current evidence is qualitative. The submitted Uno screenshot shows a successful compiler status, and the environment screenshot shows the live-output view and a traffic phase. No accuracy, drift, hardware-equivalence, or educational-effect measurement can be inferred from these images. Table~\ref{tab:validation} separates available evidence from measurements that remain pending.
+
+\begin{table}[!t]
+\caption{Current Evidence and Planned Quantitative Validation}
+\label{tab:validation}
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\renewcommand{\arraystretch}{1.0}
+\begin{tabular}{@{}p{0.18\columnwidth}p{0.63\columnwidth}p{0.12\columnwidth}@{}}
+\toprule
+Area & Evidence and planned measure & Status \\
+\midrule
+Uno compile & Screenshot shows a successful traffic-sketch build. Repeat a clean build and record source and core versions. & Partial \\
+Timer0 & Overflow conversion is present. Compare 1, 10, and 60~s against a reference timer over 30 runs; report mean and maximum error. & Pending \\
+Servo / Timer1 & Pulse and angle mapping are present. Measure pulse and horn angle at five positions; report error and angle MAE. & Pending \\
+HC-SR04 & Virtual model is present. Compare 20--200~cm against a ruler over 10 readings per point; report bias, MAE, and RMSE. & Pending \\
+Traffic & Screenshot shows a green phase and vehicles. Replay 30 sensor cycles; count conflicting greens and phase deviations. & Pending \\
+Tutor & Offline guide and optional model path are present. Audit 100 claims against metadata and datasheets; report precision and unsupported-claim rate. & Pending \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Comparison Method and Limitations}
+No reproducible Wokwi or Tinkercad comparison was performed for this revision, so no superiority claim or feature-score table is reported. A future comparison should publish the circuit files, exact sketches, board and tool versions, identical input sequences, and measurement setup. Only features supported by all compared systems should be scored; unsupported cases should be listed separately. Hardware comparison should use the same board, sensor modules, supply conditions, and reference instruments.
+
+The contribution is the integration of the pre-build circuit workflow with component context and virtual scenarios, not a new processor model or an AI algorithm. The reviewer concerns about validation, timing, comparison, and feature status therefore limit the claims in this paper. The reviewed source includes an ESP32 compile target and a first-party source-level runtime for a limited Arduino sketch subset. It does not provide binary-level Xtensa execution or full ESP32 peripheral emulation. It includes a deterministic component guide and an optional local generative tutor, not an always-available model with proven knowledge of every catalog part. The earlier draft's Oracle APEX and MIT App Inventor integration claims are not included as implemented results because those working paths were not verified in the current project snapshot.
+
+\section{Conclusion and Future Work}
+Arduino Light Lab provides a browser workflow for building an Arduino Uno circuit, compiling a sketch, observing supported AVR behavior, and opening a related virtual environment. The ESP32 DevKit V1 is represented in the workspace and can be selected as a compilation target; a first-party source-level runtime can simulate a limited subset of Arduino sketches, but it does not execute compiled Xtensa firmware. ESP32 execution through AVR8js and physical upload remain outside the verified scope. The traffic, soil-moisture, and ultrasonic environments provide explanatory virtual models. The submitted traffic figures document the circuit workspace and the running scene at a compact one-column size.
+
+The project contribution is presently an integration prototype. The ESP32 path supports only a bounded sketch subset and selected component models; it does not mean that every catalog device works with every Arduino library or peripheral protocol. Future work should extend ESP32 source-language support with general loops and additional peripherals and develop binary-level CPU emulation, measure Timer0 timing, Timer1 pulse output and servo angle, sensor error, traffic-state behavior, tutor factuality, and user learning outcomes. Matched simulator and hardware comparisons should be reported only after their methods and raw data are available. Further work can extend native ESP32 runtime support and evaluate the optional AI guidance, while keeping generated designs subject to review and validation.
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+\end{document}

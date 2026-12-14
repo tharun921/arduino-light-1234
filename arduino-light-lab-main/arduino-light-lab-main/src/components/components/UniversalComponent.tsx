@@ -3,15 +3,24 @@ import { PlacedComponent } from "@/types/components";
 import LCDComponent from "./LCDComponent";
 import OLEDComponent from "./OLEDComponent";
 import { ServoComponent } from "./ServoComponent";
+import { SevenSegmentComponent } from "./SevenSegmentComponent";
+import { DHT11Component } from "./DHT11Component";
 import { getLCDEngine } from "@/simulation/LCDEngine";
 import { getOLEDEngine, OLEDDisplayBuffer } from "@/simulation/OLEDEngine";
+import { getSevenSegmentEngine, SevenSegmentDisplayBuffer } from "@/simulation/SevenSegmentEngine";
+import { getDHT11Engine } from "@/simulation/DHT11Engine";
+import { getDHT22Engine } from "@/simulation/DHT22Engine";
 
 interface UniversalComponentProps {
   component: PlacedComponent;
   isSimulating?: boolean;
   isDraggable?: boolean;
-  onDragStart?: (e: React.DragEvent, instanceId: string) => void;
-  onDragEnd?: (e: React.DragEvent) => void;
+  isDragging?: boolean;
+  onPointerDown?: (e: React.PointerEvent<HTMLDivElement>, instanceId: string) => void;
+  onPointerMove?: (e: React.PointerEvent<HTMLDivElement>) => void;
+  onPointerUp?: (e: React.PointerEvent<HTMLDivElement>) => void;
+  onPointerCancel?: (e: React.PointerEvent<HTMLDivElement>) => void;
+  onButtonInput?: (instanceId: string, pressed: boolean) => void;
   pinState?: boolean; // For LED glow effect
   servoAngle?: number; // For servo motor rotation (0-180°)
 }
@@ -20,8 +29,12 @@ export const UniversalComponent: React.FC<UniversalComponentProps> = ({
   component,
   isSimulating = false,
   isDraggable = true,
-  onDragStart,
-  onDragEnd,
+  isDragging = false,
+  onPointerDown,
+  onPointerMove,
+  onPointerUp,
+  onPointerCancel,
+  onButtonInput,
   pinState,
   servoAngle,
 }) => {
@@ -72,22 +85,34 @@ export const UniversalComponent: React.FC<UniversalComponentProps> = ({
     });
   }
 
-  const [isDragging, setIsDragging] = useState(false);
-
-  const handleDragStart = (e: React.DragEvent) => {
-    e.stopPropagation();
-    setIsDragging(true);
-    if (onDragStart) {
-      onDragStart(e, component.instanceId);
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    if (isSimulating && component.id.includes("button")) {
+      e.preventDefault();
+      e.currentTarget.setPointerCapture(e.pointerId);
+      onButtonInput?.(component.instanceId, true);
+      return;
     }
+    if (!isDraggable) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    onPointerDown?.(e, component.instanceId);
   };
 
-  const handleDragEnd = (e: React.DragEvent) => {
-    e.stopPropagation();
-    setIsDragging(false);
-    if (onDragEnd) {
-      onDragEnd(e);
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    onPointerMove?.(e);
+  };
+
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (isSimulating && component.id.includes("button")) {
+      onButtonInput?.(component.instanceId, false);
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
     }
+    onPointerUp?.(e);
+  };
+
+  const handlePointerCancel = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (isSimulating && component.id.includes("button")) onButtonInput?.(component.instanceId, false);
+    onPointerCancel?.(e);
   };
 
   // Check if this is an LCD component
@@ -144,11 +169,125 @@ export const UniversalComponent: React.FC<UniversalComponentProps> = ({
     }
   }, [isOLED, isSimulating, component.instanceId]);
 
+  // Check if this is a Seven-Segment component
+  const isSevenSegment = component.id.includes("7segment") || component.id.includes("segment");
+
+  // Check if this is a DHT11 component
+  const isDHT11 = component.id.includes("dht11");
+
+  // DHT11 sensor values for display
+  const [dht11Values, setDHT11Values] = useState<{ temperature: number; humidity: number }>({ temperature: 25, humidity: 50 });
+
+  // Subscribe to DHT11 engine updates
+  useEffect(() => {
+    if (isDHT11 && isSimulating) {
+      const dht11Engine = getDHT11Engine();
+
+      // Get initial values
+      const values = dht11Engine.getValues(component.instanceId);
+      if (values) {
+        setDHT11Values(values);
+      }
+
+      // Subscribe to value changes and get unsubscribe function
+      const unsubscribe = dht11Engine.onChange((id, temp, hum) => {
+        if (id === component.instanceId) {
+          setDHT11Values({ temperature: temp, humidity: hum });
+        }
+      });
+
+      // Cleanup: unsubscribe when component unmounts or simulation stops
+      return () => {
+        unsubscribe();
+      };
+    }
+  }, [isDHT11, isSimulating, component.instanceId]);
+
+  // Check if this is a DHT22 component
+  const isDHT22 = component.id.includes("dht22");
+
+  // DHT22 sensor values for display
+  const [dht22Values, setDHT22Values] = useState<{ temperature: number; humidity: number }>({ temperature: 22, humidity: 45 });
+
+  // Subscribe to DHT22 engine updates
+  useEffect(() => {
+    if (isDHT22 && isSimulating) {
+      const dht22Engine = getDHT22Engine();
+
+      // Get initial values
+      const values = dht22Engine.getValues(component.instanceId);
+      if (values) {
+        setDHT22Values(values);
+      }
+
+      // Subscribe to value changes and get unsubscribe function
+      const unsubscribe = dht22Engine.onChange((id, temp, hum) => {
+        if (id === component.instanceId) {
+          setDHT22Values({ temperature: temp, humidity: hum });
+        }
+      });
+
+      // Cleanup: unsubscribe when component unmounts or simulation stops
+      return () => {
+        unsubscribe();
+      };
+    }
+  }, [isDHT22, isSimulating, component.instanceId]);
+
+  // Get digit count from component props or default based on type
+  const getDigitCount = (): number => {
+    if (component.props?.digitCount) {
+      return component.props.digitCount as number;
+    }
+    if (component.id.includes("4digit")) return 4;
+    if (component.id.includes("2digit")) return 2;
+    return 1;
+  };
+
+  // Seven-Segment display state
+  const [sevenSegBuffer, setSevenSegBuffer] = useState<SevenSegmentDisplayBuffer | null>(null);
+
+  // Subscribe to Seven-Segment engine updates
+  useEffect(() => {
+    console.log(`🔢 UniversalComponent useEffect: isSevenSegment=${isSevenSegment}, isSimulating=${isSimulating}, id=${component.instanceId}`);
+
+    if (isSevenSegment && isSimulating) {
+      const engine = getSevenSegmentEngine();
+
+      console.log(`🔢 UniversalComponent: Subscribing to engine updates for ${component.instanceId}`);
+      console.log(`🔢 UniversalComponent: Engine has ${engine.hasDisplays() ? 'displays' : 'NO displays'} registered`);
+
+      // Don't register here - registration is done in SimulationCanvas.registerSevenSegmentComponents()
+      // Just get the buffer and subscribe to updates
+
+      // Get initial buffer
+      const initialBuffer = engine.getDisplayBuffer(component.instanceId);
+      if (initialBuffer) {
+        console.log(`🔢 UniversalComponent: Got initial buffer for ${component.instanceId}`, initialBuffer.digits[0]?.segments);
+        setSevenSegBuffer(initialBuffer);
+      } else {
+        console.log(`🔢 UniversalComponent: No buffer yet for ${component.instanceId}`);
+      }
+
+      // Subscribe to updates
+      const unsubscribe = engine.onUpdate((id, buffer) => {
+        if (id === component.instanceId) {
+          console.log(`🔢 UniversalComponent: Buffer update for ${id}`, buffer.digits[0]?.segments);
+          setSevenSegBuffer(buffer);
+        }
+      });
+
+      return () => {
+        unsubscribe();
+      };
+    }
+  }, [isSevenSegment, isSimulating, component.instanceId]);
+
   // Render component with image or placeholder
   return (
     <div
-      className={`absolute select-none transition-all ${isDraggable ? "cursor-move" : "cursor-default"
-        } ${isDragging ? "opacity-50" : "opacity-100"}`}
+      className={`absolute select-none ${isDraggable ? "cursor-grab active:cursor-grabbing" : "cursor-default"
+        } ${isDragging ? "opacity-95 drop-shadow-xl" : "opacity-100"}`}
       style={{
         left: `${component.x}px`,
         top: `${component.y}px`,
@@ -158,10 +297,13 @@ export const UniversalComponent: React.FC<UniversalComponentProps> = ({
           ? `rotate(${component.rotation}deg)`
           : undefined,
         zIndex: isDragging ? 1000 : 1,
+        touchAction: isDraggable ? "none" : undefined,
       }}
-      draggable={isDraggable}
-      onDragStart={handleDragStart}
-      onDragEnd={handleDragEnd}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerUp}
+      onPointerCancel={handlePointerCancel}
+      onDragStart={(event) => event.preventDefault()}
     >
       {/* Component Image or Placeholder */}
       <div className="relative w-full h-full">
@@ -190,6 +332,46 @@ export const UniversalComponent: React.FC<UniversalComponentProps> = ({
             alt={component.name}
             className="w-full h-full object-contain"
           />
+        ) : isSevenSegment && isSimulating ? (
+          /* Render Seven-Segment display during simulation */
+          <svg
+            width={component.width}
+            height={component.height}
+            viewBox="0 0 100 150"
+            preserveAspectRatio="xMidYMid meet"
+          >
+            <SevenSegmentComponent
+              x={0}
+              y={0}
+              instanceId={component.instanceId}
+              width={100}
+              height={150}
+              isSimulating={isSimulating}
+              digitCount={getDigitCount()}
+              showDecimalPoint={true}
+            />
+          </svg>
+        ) : isSevenSegment ? (
+          /* Show Seven-Segment image when not simulating */
+          <img
+            src={component.imagePath}
+            alt={component.name}
+            className="w-full h-full object-contain"
+          />
+        ) : isDHT11 ? (
+          /* DHT11 - Image only, popup editor is in SimulationCanvas (like Water Chamber) */
+          <img
+            src={component.imagePath}
+            alt={component.name}
+            className="w-full h-full object-contain"
+          />
+        ) : isDHT22 ? (
+          /* DHT22 (High Precision) - Image only, popup editor is in SimulationCanvas */
+          <img
+            src={component.imagePath}
+            alt={component.name}
+            className="w-full h-full object-contain"
+          />
         ) : component.imagePath ? (
           <>
             {/* ✅ SERVO: Use dedicated component with rotating horn */}
@@ -212,40 +394,12 @@ export const UniversalComponent: React.FC<UniversalComponentProps> = ({
                 }}
               />
             )}
-            {/* SIMPLIFIED LED GLOW SYSTEM - Always show glow when simulating and LED component */}
-            {component.id.includes("led") && isSimulating && (
-              <div
-                className="absolute inset-0 pointer-events-none z-10"
-                style={{
-                  backgroundColor: pinState
-                    ? "rgba(255, 0, 0, 0.9)"
-                    : "rgba(100, 100, 100, 0.3)",
-                  boxShadow: pinState
-                    ? "0 0 30px rgba(255, 0, 0, 1), 0 0 60px rgba(255, 0, 0, 0.8)"
-                    : "none",
-                  animation: pinState
-                    ? "pulse 1s ease-in-out infinite alternate"
-                    : "none",
-                  opacity: pinState ? 1 : 0.3,
-                  borderRadius: "50%",
-                }}
-              />
-            )}
-
-            {/* EMERGENCY LED GLOW - Always visible during simulation for testing */}
-            {component.id.includes("led") && isSimulating && (
-              <div
-                className="absolute inset-1 pointer-events-none z-20 border-4 rounded-full"
-                style={{
-                  borderColor: pinState ? "#ff0000" : "#666666",
-                  backgroundColor: pinState
-                    ? "rgba(255, 0, 0, 0.7)"
-                    : "transparent",
-                  animation: pinState
-                    ? "pulse 0.8s ease-in-out infinite"
-                    : "none",
-                }}
-              />
+            {/^led-(red|yellow|green|blue)$/.test(component.id) && isSimulating && (
+              <div className="absolute pointer-events-none z-10 rounded-full"
+                style={{left:"10%",top:"10%",width:"80%",height:"60%",
+                  color: component.id === "led-green" ? "lime" : component.id.slice(4),
+                  background: pinState ? "currentColor" : "rgba(0,0,0,.65)",
+                  boxShadow: pinState ? "0 0 22px 6px currentColor" : "none"}} />
             )}
 
             {/* Enhanced Status indicator during simulation */}

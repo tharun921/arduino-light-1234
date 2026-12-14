@@ -22,12 +22,10 @@ export const ServoComponent: React.FC<ServoComponentProps> = React.memo(({
             // Convert servo angle (0-180) to rotation (-90 to +90)
             const rotation = angle - 90;
 
-            // ✅ Only update the DOM if the change is significant (prevents flickering/invisible horn)
-            // This matches the 0.1° threshold in ServoEngine
-            if (lastAppliedRotation.current === null || Math.abs(lastAppliedRotation.current - rotation) > 0.1) {
+            // ✅ Update the DOM for every small change (matches ServoEngine's 0.05° granularity)
+            if (lastAppliedRotation.current === null || Math.abs(lastAppliedRotation.current - rotation) > 0.02) {
                 hornRef.current.style.transform = `rotate(${rotation}deg)`;
                 lastAppliedRotation.current = rotation;
-                console.log(`✅ Servo horn rotating to ${angle}° (${rotation}° rotation)`);
             }
         }
     }, [angle]);
@@ -87,9 +85,9 @@ export const ServoComponent: React.FC<ServoComponentProps> = React.memo(({
                 ref={hornRef}
                 style={{
                     transformOrigin: '60px 47px', // Rotate around shaft center
-                    // ✅ VERY SMOOTH ANIMATION: 0.8s ease-in-out for clearly visible movement
-                    // This creates a slow, graceful motion that users can clearly see
-                    transition: 'transform 0.8s ease-in-out',
+                    // ✅ SHORT TRANSITION: Engine sends smooth incremental updates at 60fps
+                    // CSS only needs to smooth between small ~2° steps, not large jumps
+                    transition: 'transform 50ms linear',
                     // ✅ Optimizes browser rendering for smooth animation
                     willChange: 'transform'
                 }}

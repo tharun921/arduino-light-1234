@@ -149,6 +149,9 @@ export class Timer0Emulator {
      * Get current millis value (used by Arduino millis())
      */
     getMillis(): number {
+        // Each overflow is 1.024ms at 16MHz with the default /64 prescaler.
+        // Multiplication followed by floor provides an implicit fractional
+        // average at overflow boundaries; it is not a measured drift bound.
         return Math.floor(this.millisCounter * 1.024);
     }
 

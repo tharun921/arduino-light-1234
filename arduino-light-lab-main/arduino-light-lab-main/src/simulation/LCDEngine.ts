@@ -390,6 +390,24 @@ class LCDInstance {
         };
     }
 
+    setCursorPosition(col: number, row: number): void {
+        this.state.cursorRow = Math.max(0, Math.min(1, Math.trunc(row)));
+        this.state.cursorCol = Math.max(0, Math.min(39, Math.trunc(col)));
+        this.state.ddramAddress = this.state.cursorRow === 0
+            ? this.state.cursorCol
+            : 0x40 + this.state.cursorCol;
+    }
+
+    printText(text: string): void {
+        for (const char of text) this.processData(char.charCodeAt(0));
+    }
+
+    clearDisplay(): void {
+        this.state.displayBuffer = [Array(40).fill(' '), Array(40).fill(' ')];
+        this.setCursorPosition(0, 0);
+        this.state.displayShift = 0;
+    }
+
     /**
      * Get custom character data from CGRAM
      */
@@ -492,6 +510,18 @@ class LCDEngine {
     } | null {
         const lcd = this.lcdInstances.get(instanceId);
         return lcd ? lcd.getDisplayBuffer() : null;
+    }
+
+    setCursor(instanceId: string, col: number, row: number): void {
+        this.lcdInstances.get(instanceId)?.setCursorPosition(col, row);
+    }
+
+    printText(instanceId: string, text: string): void {
+        this.lcdInstances.get(instanceId)?.printText(text);
+    }
+
+    clearDisplay(instanceId: string): void {
+        this.lcdInstances.get(instanceId)?.clearDisplay();
     }
 
     /**

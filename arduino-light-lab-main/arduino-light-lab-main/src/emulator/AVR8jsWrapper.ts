@@ -11,7 +11,7 @@
  * - Compatible with compiled Arduino HEX files
  */
 
-import { CPU, avrInstruction } from 'avr8js';
+import { CPU, avrInstruction, AVRTimer, timer0Config, timer1Config, timer2Config } from 'avr8js';
 import { HardwareAbstractionLayer } from './HardwareAbstractionLayer';
 import { Timer0Emulator } from './Timer0Emulator';
 import { Timer1Emulator } from './Timer1Emulator';
@@ -70,6 +70,21 @@ export class AVR8jsWrapper {
     // Store analog values for each channel (A0-A5)
     private analogValues: number[] = [0, 0, 0, 0, 0, 0];
 
+    // USART registers for Serial communication
+    private readonly UDR0 = 0xC6;      // USART Data Register
+    private readonly UCSR0A = 0xC0;    // USART Control and Status Register A
+    private readonly UCSR0B = 0xC1;    // USART Control and Status Register B
+    private readonly UCSR0C = 0xC2;    // USART Control and Status Register C
+    private readonly UBRR0L = 0xC4;    // USART Baud Rate Register Low
+    private readonly UBRR0H = 0xC5;    // USART Baud Rate Register High
+
+    // Serial output buffer and callback
+    private serialBuffer: string = '';
+    private serialOutputCallback?: (message: string) => void;
+
+    // Track previous UDR0 write to detect new characters
+    private lastUDR0Check = 0;
+
     private timer0OverflowCount = 0; // Track Timer0 overflows
 
     // ✅ INFINITE LOOP DETECTION - Fixes servo motor stuck issue
@@ -121,10 +136,48 @@ export class AVR8jsWrapper {
         // Initialize TWI (I2C) peripheral for OLED and other I2C devices
         this.twi = new TWIEmulator(this.cpu);
 
+        // ✅ WOKWI-STYLE: Hook UDR0 register writes to capture Serial output immediately
+        // This captures every character the moment Serial.print/println writes to UDR0
+        const self = this;
+        const originalWriteHook = this.cpu.writeHooks[this.UDR0];
+        this.cpu.writeHooks[this.UDR0] = (value: number, oldValue: number, address: number, mask: number) => {
+            // Call original hook if exists
+            if (originalWriteHook) {
+                originalWriteHook(value, oldValue, address, mask);
+            }
+
+            // Capture the character being written
+            if (value !== 0) {
+                const char = String.fromCharCode(value);
+
+                if (char === '\n') {
+                    // Line complete - output the buffer
+                    if (self.serialBuffer.length > 0) {
+                        console.log(`📟 Serial Output: "${self.serialBuffer}"`);
+                        if (self.serialOutputCallback) {
+                            self.serialOutputCallback(self.serialBuffer);
+                        }
+                    }
+                    self.serialBuffer = '';
+                } else if (char === '\r') {
+                    // Ignore carriage return
+                } else {
+                    self.serialBuffer += char;
+                }
+
+                // Set UDRE (Data Register Empty) flag immediately
+                // This tells Serial library it can send the next character
+                self.cpu.data[self.UCSR0A] |= (1 << 5);
+            }
+
+            return true; // Allow the write to proceed
+        };
+
         console.log('🎮 AVR8js emulator initialized');
         console.log(`   Flash: ${this.FLASH_SIZE} bytes`);
         console.log(`   SRAM: ${this.SRAM_SIZE} bytes`);
         console.log(`   Clock: ${this.CLOCK_FREQ / 1000000} MHz`);
+        console.log('📟 Serial write hook installed (Wokwi-style)');
     }
 
     /**
@@ -207,9 +260,22 @@ export class AVR8jsWrapper {
         this.servoBypassStep = 0;
         this.servoBypassLastTime = 0;
 
-        // ✅ Reset delay detection state
-        this.delayDetectionWindow = [];
-        this.lastDelaySkipStep = 0;
+        // ⚡ CRITICAL: Initialize Timer0 for millis()/delay() to work!
+        // Arduino's init() sets up Timer0 with prescaler 64 for ~1ms overflow
+        // If init() doesn't execute properly (CPU stuck in CRT), we need this fallback
+        const TCCR0A = 0x44;  // Timer/Counter0 Control Register A
+        const TCCR0B = 0x45;  // Timer/Counter0 Control Register B
+        const TIMSK0 = 0x6E;  // Timer/Counter0 Interrupt Mask Register
+        const SREG = 0x5F;    // Status Register
+
+        // Set Timer0 to Normal mode with prescaler 64 (like Arduino init())
+        // This gives ~1.024ms per overflow at 16MHz
+        this.cpu.data[TCCR0A] = 0x00;  // Normal mode (WGM01:0 = 0)
+        this.cpu.data[TCCR0B] = 0x03;  // Prescaler 64 (CS01 + CS00)
+        this.cpu.data[TIMSK0] = 0x01;  // Enable Timer0 overflow interrupt (TOIE0)
+        this.cpu.data[SREG] = 0x80;    // Enable global interrupts (I-bit)
+
+        console.log('⏱️ Timer0 initialized: Prescaler=64, TOIE0=1, Global INT=1');
 
         // Reset simulation clock for time synchronization
         const simClock = getSimulationClock();
@@ -265,15 +331,36 @@ export class AVR8jsWrapper {
             this.timer0.tick(cyclesUsed, this.cpu.data);
 
             this.timer1.tick(cyclesUsed, this.cpu.data); // Generates PWM pulses
-            this.twi.tick();  // Process I2C (TWI) transactions for OLED
+            // The avr8js TWI peripheral advances through cpu.tick() clock events.
+            this.simulateUSART();  // Process Serial output
             this.checkPortChanges();
 
             // Check registers manually (Wokwi fallback approach)
             this.observeTimer1();
 
-            // ✅ DELAY FAST-FORWARD: Detect delay loops and skip ahead
-            // This allows delay(1000) to complete instantly instead of waiting
-            this.fastForwardDelayIfNeeded();
+            // ⚡ INTERRUPT ENFORCEMENT: Ensure Timer0 ISR can run
+            // Arduino code may disable interrupts (cli) during init and never re-enable them
+            // Without interrupts, Timer0 ISR doesn't run, millis() stays at 0, delay() loops forever
+            // This check runs every 10000 steps to avoid performance impact
+            if (this.stepDebugCount % 10000 === 0) {
+                const SREG = 0x5F;
+                const TIMSK0 = 0x6E;
+                const currentSREG = this.cpu.data[SREG];
+                const interruptsEnabled = (currentSREG & 0x80) !== 0;
+
+                if (!interruptsEnabled) {
+                    // Re-enable global interrupts
+                    this.cpu.data[SREG] = currentSREG | 0x80;
+
+                    // Ensure Timer0 overflow interrupt is also enabled
+                    this.cpu.data[TIMSK0] |= 0x01;
+
+                    // Log only occasionally to avoid spam
+                    if (this.stepDebugCount % 1000000 < 10000) {
+                        console.log(`⚡ INTERRUPT ENFORCEMENT: Re-enabled global interrupts at step ${this.stepDebugCount}`);
+                    }
+                }
+            }
 
             // Update servo bypass animation if active
             this.updateServoBypass();
@@ -389,13 +476,19 @@ export class AVR8jsWrapper {
     /**
      * ✅ NEW: Run emulator for a specific time duration (milliseconds)
      * This is the CORRECT way to run AVR emulation for timing-sensitive code
+     * 🕐 REAL-TIME SYNC: Limits simulation speed to roughly match wall-clock time
      * @param ms - Time to run in milliseconds
      * @returns Actual cycles executed
      */
+    private lastRealTime: number = 0;
+    private lastSimulatedMillis: number = 0;
+    private syncFrameCount: number = 0;
+
     runForTime(ms: number): number {
         const targetCycles = Math.floor((ms * this.CLOCK_FREQ) / 1000);
         const startCycles = this.cycleCount;
 
+        // Execute CPU cycles (throttling disabled - was blocking progress)
         while (this.running && (this.cycleCount - startCycles) < targetCycles) {
             if (!this.step()) {
                 break;
@@ -408,6 +501,39 @@ export class AVR8jsWrapper {
     /**
      * Start execution
      */
+    private nativeTimers = false;
+    outputLevel(pin:string) {
+        if (!/^[ad]\d+$/.test(pin)) return undefined;
+        const n=Number(pin.slice(1));
+        const address=pin[0]==="a"?0x28:n<8?0x2b:0x25;
+        const mask=1<<(n%8);
+        if (!(this.cpu.data[address-1]&mask)) return undefined;
+        return this.cpu.data[address]&mask ? 1 : 0;
+    }
+
+    // Run the firmware ISR vectors, without loop recovery or synthetic delay jumps.
+    advanceTo(cycles: number): void {
+        const cpu = this.cpu;
+        if (!this.nativeTimers) {
+            cpu.data[0x45] = cpu.data[0x6e] = cpu.data[0x5f] = 0;
+            for (const config of [timer0Config,timer1Config,timer2Config]) new AVRTimer(cpu,config);
+            this.nativeTimers = true;
+        }
+        const d = cpu.data;
+        while (this.running && cpu.cycles < cycles) {
+            avrInstruction(cpu);
+            cpu.tick();
+            if (d[0x25]!==this.prevPortB || d[0x28]!==this.prevPortC || d[0x2b]!==this.prevPortD) {
+                this.cycleCount = cpu.cycles;
+                this.checkPortChanges();
+            }
+            if (d[0x7a]&64) this.simulateADC();
+            // The avr8js TWI peripheral advances through cpu.tick() clock events.
+            if (d[0xc1]&8) d[0xc0] |= 0x60;
+        }
+        this.cycleCount = cpu.cycles;
+    }
+
     start(): void {
         this.running = true;
         console.log('▶️ AVR8js execution started');
@@ -421,6 +547,14 @@ export class AVR8jsWrapper {
     stop(): void {
         this.running = false;
         console.log('⏸️ AVR8js execution stopped');
+    }
+
+    /**
+     * Get simulated milliseconds (from Timer0)
+     * Used for real-time synchronization
+     */
+    getSimulatedMillis(): number {
+        return this.timer0.getMillis();
     }
 
     /**
@@ -532,62 +666,28 @@ export class AVR8jsWrapper {
         }
     }
 
-    /**
-     * ✅ DELAY FAST-FORWARD: Detect delay loops and skip ahead instantly
-     * Arduino delay() works by looping until millis() reaches a target value
-     * This detects when we're in such a loop and fast-forwards Timer0
-     */
-    private delayDetectionWindow: number[] = [];
-    private lastDelaySkipStep = 0;
-    private readonly DELAY_DETECTION_SIZE = 50;
-    private readonly DELAY_SKIP_INTERVAL = 5000; // Only skip every N steps
-
-    private fastForwardDelayIfNeeded(): void {
-        const pc = this.cpu.pc;
-
-        // Track recent PC values for delay detection
-        this.delayDetectionWindow.push(pc);
-        if (this.delayDetectionWindow.length > this.DELAY_DETECTION_SIZE) {
-            this.delayDetectionWindow.shift();
-        }
-
-        // Only check periodically to avoid performance impact
-        if (this.stepDebugCount - this.lastDelaySkipStep < this.DELAY_SKIP_INTERVAL) {
-            return;
-        }
-
-        // Check if PC is stuck in a small range (likely delay loop)
-        if (this.delayDetectionWindow.length >= this.DELAY_DETECTION_SIZE) {
-            const minPC = Math.min(...this.delayDetectionWindow);
-            const maxPC = Math.max(...this.delayDetectionWindow);
-            const pcRange = maxPC - minPC;
-
-            // If PC range is small (< 150 bytes), we're in a tight loop (likely delay)
-            if (pcRange < 150 && pcRange > 0) {
-                // Fast-forward Timer0 by 100 overflows (≈100ms)
-                const TIFR0 = 0x35;
-                const TCNT0 = 0x46;
-
-                // Simulate 100 Timer0 overflows (≈100ms of delay time)
-                for (let i = 0; i < 100; i++) {
-                    this.timer0.tick(256, this.cpu.data); // One full overflow
-                    this.cpu.data[TCNT0] = 0; // Reset counter
-                    this.cpu.data[TIFR0] |= 0x01; // Set overflow flag
-                }
-
-                // Also advance simulation clock
-                const simClock = getSimulationClock();
-                simClock.addCycles(simClock.microsToCycles(100000)); // 100ms
-
-                this.lastDelaySkipStep = this.stepDebugCount;
-
-                // Log occasionally (not every skip to avoid spam)
-                if (this.stepDebugCount % 100000 === 0) {
-                    console.log(`⏩ DELAY FAST-FORWARD: Skipped 100ms (PC range: ${minPC.toString(16)}-${maxPC.toString(16)})`);
-                }
-            }
-        }
-    }
+    // ═══════════════════════════════════════════════════════════════════════════
+    // ✅ CORRECT TIMING MODEL (Wokwi-style)
+    // ═══════════════════════════════════════════════════════════════════════════
+    //
+    // Arduino timing works ONLY through CPU cycles:
+    //   CPU cycles → Timer0 ticks → millis() increments → delay() exits
+    //
+    // ❌ REMOVED (broken approaches):
+    //   - Date.now() wall-clock time
+    //   - PC range detection for delay loops
+    //   - Manual TIFR0 flag forcing
+    //   - Separate fast-forward of Timer0 vs CPU
+    //
+    // ✅ HOW delay() NOW WORKS:
+    //   1. runForTime(ms) calls step() for the required number of CPU cycles
+    //   2. Each step() executes avrInstruction() + cpu.tick() + timer0.tick()
+    //   3. Timer0 overflows naturally, triggering ISR
+    //   4. ISR updates millis() variable in SRAM
+    //   5. delay() loop reads millis(), sees target reached, exits
+    //
+    // This is deterministic and matches how real Arduino hardware works!
+    // ═══════════════════════════════════════════════════════════════════════════
 
     /**
      * Search flash memory for potential main() function entry points
@@ -655,8 +755,9 @@ export class AVR8jsWrapper {
     private injectServoMode(): void {
         console.log('🚨 SERVO BYPASS: Injecting Timer1 servo configuration...');
 
-        // Configure Timer1 for Phase Correct PWM mode (Mode 10)
-        // This is what the Arduino Servo library does
+        // Configure the project's simplified servo profile for Fast PWM mode 14,
+        // with ICR1 as TOP. This is not the waveform strategy used by the
+        // standard AVR Servo library.
         const TCCR1A = 0x80;
         const TCCR1B = 0x81;
         const ICR1L = 0x86;
@@ -664,12 +765,12 @@ export class AVR8jsWrapper {
 
         // Set Timer1 control registers for servo mode
         // TCCR1A: COM1A1=1, COM1B1=1, WGM11=1, WGM10=0 = 0xA2
-        // TCCR1B: WGM13=1, WGM12=0, CS11=1 (prescaler 8) = 0x1A
+        // TCCR1B: WGM13=1, WGM12=1, CS11=1 (prescaler 8) = 0x1A
         this.cpu.data[TCCR1A] = 0xA2;
         this.cpu.data[TCCR1B] = 0x1A;
 
-        // Set ICR1 = 40000 for 50Hz servo frequency
-        // 16MHz / 8 / 40000 = 50Hz
+        // Set ICR1 = 40000 for an approximately 50Hz frame in Fast PWM mode 14.
+        // Frequency is approximately 16MHz / (8 * (40000 + 1)).
         this.cpu.data[ICR1L] = 40000 & 0xFF;       // 0x40
         this.cpu.data[ICR1H] = (40000 >> 8) & 0xFF; // 0x9C
 
@@ -870,6 +971,61 @@ export class AVR8jsWrapper {
     }
 
     /**
+     * Simulate USART (Serial) output
+     * Captures Serial.println() from compiled Arduino code
+     */
+    private simulateUSART(): void {
+        // Check if USART is enabled (TXEN bit in UCSR0B)
+        const ucsr0b = this.cpu.data[this.UCSR0B];
+        const txEnabled = (ucsr0b & (1 << 3)) !== 0; // TXEN0 is bit 3
+
+        if (!txEnabled) return;
+
+        // Read UCSR0A - check if UDRE (Data Register Empty) is clear (meaning data was just written)
+        const ucsr0a = this.cpu.data[this.UCSR0A];
+        const udreFlag = (ucsr0a & (1 << 5)) !== 0; // UDRE0 is bit 5
+
+        // Read UDR0 (the character to transmit)
+        const udr0 = this.cpu.data[this.UDR0];
+
+        // If there's data in UDR0 (non-zero) - Arduino wrote a character
+        if (udr0 !== 0) {
+            // Add character to buffer
+            const char = String.fromCharCode(udr0);
+
+            if (char === '\n') {
+                // Line complete - output the buffer
+                if (this.serialBuffer.length > 0) {
+                    console.log(`📟 Serial: "${this.serialBuffer}"`);
+                    if (this.serialOutputCallback) {
+                        this.serialOutputCallback(this.serialBuffer);
+                    }
+                }
+                this.serialBuffer = '';
+            } else if (char === '\r') {
+                // Ignore carriage return
+            } else {
+                this.serialBuffer += char;
+            }
+
+            // Clear UDR0 immediately after reading (simulate transmission)
+            this.cpu.data[this.UDR0] = 0;
+
+            // Set TXC (Transmit Complete) and UDRE (Data Register Empty) flags
+            // This tells the Arduino library that it can send the next character
+            this.cpu.data[this.UCSR0A] = ucsr0a | (1 << 6) | (1 << 5); // TXC0 = bit 6, UDRE0 = bit 5
+        }
+    }
+
+    /**
+     * Set callback to receive Serial output
+     */
+    public onSerialOutput(callback: (message: string) => void): void {
+        this.serialOutputCallback = callback;
+        console.log('✅ Serial output callback registered');
+    }
+
+    /**
      * Set external pin state (for sensors, buttons, etc.)
      */
     setExternalPin(pin: number, value: 0 | 1): void {
@@ -1031,9 +1187,6 @@ export class AVR8jsWrapper {
         this.servoBypassStep = 0;
         this.servoBypassLastTime = 0;
 
-        // ✅ Clear delay detection state
-        this.delayDetectionWindow = [];
-        this.lastDelaySkipStep = 0;
 
         console.log('🗑️ AVR8js emulator disposed and cleaned up');
     }

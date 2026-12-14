@@ -1,0 +1,55 @@
+<svg width="250" height="200" viewBox="0 0 250 200" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="3" />
+      <feOffset dx="0" dy="4" result="offsetblur" />
+      <feComponentTransfer><feFuncA type="linear" slope="0.2"/></feComponentTransfer>
+      <feMerge>
+        <feMergeNode />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+
+    <linearGradient id="pcbPurple" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" style="stop-color:#8e44ad" />
+      <stop offset="100%" style="stop-color:#6c3483" />
+    </linearGradient>
+
+    <linearGradient id="chipBlack" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" style="stop-color:#333" />
+      <stop offset="100%" style="stop-color:#111" />
+    </linearGradient>
+  </defs>
+
+  <g filter="url(#shadow)">
+    <rect x="20" y="20" width="210" height="130" rx="8" fill="url(#pcbPurple)" stroke="#512e5f" stroke-width="1" />
+
+    <circle cx="35" cy="35" r="6" fill="#f1c40f" stroke="#d4ac0d" stroke-width="1.5" />
+    <circle cx="215" cy="35" r="6" fill="#f1c40f" stroke="#d4ac0d" stroke-width="1.5" />
+    <circle cx="35" cy="135" r="6" fill="#f1c40f" stroke="#d4ac0d" stroke-width="1.5" />
+    <circle cx="215" cy="135" r="6" fill="#f1c40f" stroke="#d4ac0d" stroke-width="1.5" />
+
+    <rect x="95" y="55" width="60" height="60" rx="4" fill="url(#chipBlack)" />
+    <circle cx="105" cy="65" r="2" fill="#555" />
+    <text x="125" y="90" font-family="Arial" font-size="10" fill="#888" text-anchor="middle" font-weight="bold">MPU-6050</text>
+
+    <rect x="175" y="70" width="15" height="20" fill="#222" />
+    <rect x="175" y="95" width="15" height="5" fill="#bdc3c7" />
+
+    <g fill="#bdc3c7">
+      <rect x="35" y="150" width="8" height="30" rx="1" /> <rect x="60" y="150" width="8" height="30" rx="1" /> <rect x="85" y="150" width="8" height="30" rx="1" /> <rect x="110" y="150" width="8" height="30" rx="1" /> <rect x="135" y="150" width="8" height="30" rx="1" /> <rect x="160" y="150" width="8" height="30" rx="1" /> <rect x="185" y="150" width="8" height="30" rx="1" /> <rect x="210" y="150" width="8" height="30" rx="1" /> </g>
+  </g>
+
+  <g font-family="monospace" font-size="8" fill="#ecf0f1" font-weight="bold" text-anchor="middle">
+    <text x="39" y="145">VCC</text>
+    <text x="64" y="145">GND</text>
+    <text x="89" y="145">SCL</text>
+    <text x="114" y="145">SDA</text>
+    <text x="139" y="145">XDA</text>
+    <text x="164" y="145">XCL</text>
+    <text x="189" y="145">AD0</text>
+    <text x="214" y="145">INT</text>
+    
+    <text x="125" y="40" font-size="12" opacity="0.8">GY-521</text>
+  </g>
+</svg>

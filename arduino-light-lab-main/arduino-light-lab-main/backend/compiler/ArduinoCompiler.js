@@ -1,4 +1,4 @@
-const { exec } = require('child_process');
+const { exec, execFile } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
@@ -7,6 +7,7 @@ const glob = require('glob');
 const { ServoLibraryInjector } = require('./ServoLibraryInjector');
 
 const execPromise = util.promisify(exec);
+const execFilePromise = util.promisify(execFile);
 
 /**
  * ArduinoCompiler - Compiles Arduino code using Arduino CLI
@@ -22,6 +23,9 @@ class ArduinoCompiler {
     constructor() {
         this.tempDir = path.join(os.tmpdir(), 'arduino-lab-compiler');
         this.ensureTempDir();
+        this._cliPath = null;       // Cached arduino-cli path
+        this._avrCorePath = null;   // Cached AVR core libraries path
+        this.compileQueues = new Map(); // Keep persistent ARM-board build folders safe from concurrent writes
     }
 
     /**
@@ -34,13 +38,77 @@ class ArduinoCompiler {
     }
 
     /**
+     * Discover the arduino-cli executable path.
+     * Checks (in order): ARDUINO_CLI_PATH env, known install locations, then PATH.
+     */
+    findArduinoCLI() {
+        if (this._cliPath) return this._cliPath;
+
+        // 1. Environment variable override
+        if (process.env.ARDUINO_CLI_PATH && fs.existsSync(process.env.ARDUINO_CLI_PATH)) {
+            this._cliPath = process.env.ARDUINO_CLI_PATH;
+            return this._cliPath;
+        }
+
+        // 2. Known Windows install locations
+        const knownPaths = [
+            path.join(os.homedir(), 'Arduino CLI', 'arduino-cli.exe'),
+            path.join(process.env.LOCALAPPDATA || '', 'Arduino CLI', 'arduino-cli.exe'),
+            path.join(process.env.ProgramFiles || '', 'Arduino CLI', 'arduino-cli.exe'),
+        ];
+        for (const p of knownPaths) {
+            if (p && fs.existsSync(p)) {
+                this._cliPath = p;
+                return this._cliPath;
+            }
+        }
+
+        // 3. Fall back to bare command (hope it's in PATH)
+        this._cliPath = 'arduino-cli';
+        return this._cliPath;
+    }
+
+    /**
+     * Discover the installed AVR core libraries path dynamically.
+     * Finds the actual installed version instead of hardcoding 1.8.6 or 1.8.8.
+     */
+    findAvrCorePath() {
+        if (this._avrCorePath) return this._avrCorePath;
+
+        const arduinoBase = path.join(
+            process.env.LOCALAPPDATA || process.env.HOME || os.homedir(),
+            'Arduino15', 'packages', 'arduino', 'hardware', 'avr'
+        );
+
+        try {
+            if (fs.existsSync(arduinoBase)) {
+                const versions = fs.readdirSync(arduinoBase)
+                    .filter(d => fs.statSync(path.join(arduinoBase, d)).isDirectory())
+                    .sort()  // Sort to get latest version
+                    .reverse();
+
+                if (versions.length > 0) {
+                    this._avrCorePath = path.join(arduinoBase, versions[0]);
+                    console.log(`📁 Found AVR core: ${versions[0]} at ${this._avrCorePath}`);
+                    return this._avrCorePath;
+                }
+            }
+        } catch (err) {
+            console.warn('⚠️ Could not discover AVR core path:', err.message);
+        }
+
+        return null;
+    }
+
+    /**
      * Check if Arduino CLI is installed and available
      */
     async checkArduinoCLI() {
         try {
-            const { stdout } = await execPromise('arduino-cli version');
+            const cliPath = this.findArduinoCLI();
+            const { stdout } = await execPromise(`"${cliPath}" version`);
             console.log('✅ Arduino CLI found:', stdout.trim());
-            return { available: true, version: stdout.trim() };
+            return { available: true, version: stdout.trim(), path: cliPath };
         } catch (error) {
             console.error('❌ Arduino CLI not found');
             return {
@@ -58,9 +126,41 @@ class ArduinoCompiler {
      * @returns {Promise<Object>} Compilation result
      */
     async compileArduinoCode(code, board = 'arduino:avr:uno') {
+        const isCachedCore = /^(?:esp32:esp32:|STMicroelectronics:stm32:)/i.test(board);
+        if (!isCachedCore) {
+            return this.compileArduinoCodeInternal(code, board);
+        }
+
+        // ESP32 and STM32 builds share incremental build directories per board. Serialize
+        // requests for the same board so concurrent users cannot overwrite its
+        // sketch or build outputs while Arduino CLI is running.
+        const queueKey = board.toLowerCase();
+        const previousBuild = this.compileQueues.get(queueKey) || Promise.resolve();
+        let releaseBuild;
+        const buildGate = new Promise((resolve) => { releaseBuild = resolve; });
+        const queuedBuild = previousBuild.then(() => buildGate);
+        this.compileQueues.set(queueKey, queuedBuild);
+        await previousBuild;
+
+        try {
+            return await this.compileArduinoCodeInternal(code, board);
+        } finally {
+            releaseBuild();
+            if (this.compileQueues.get(queueKey) === queuedBuild) {
+                this.compileQueues.delete(queueKey);
+            }
+        }
+    }
+
+    async compileArduinoCodeInternal(code, board) {
         console.log('\n🔨 Starting Arduino compilation...');
         console.log(`📋 Board: ${board} `);
         console.log(`📝 Code length: ${code.length} characters`);
+        const isEsp32Board = /^esp32:esp32:/i.test(board);
+        const isStm32Board = /^STMicroelectronics:stm32:/i.test(board);
+        const isAvrBoard = !isEsp32Board && !isStm32Board;
+        const isArmBoard = isEsp32Board || isStm32Board;
+        const architecture = isStm32Board ? 'ARM Cortex-M' : 'ESP32';
 
         // Check if Arduino CLI is available
         const cliCheck = await this.checkArduinoCLI();
@@ -73,10 +173,16 @@ class ArduinoCompiler {
             };
         }
 
-        // Create unique project directory
+        // Keep stable build paths for large ESP32/STM32 cores so Arduino CLI
+        // can reuse unchanged core and library objects. AVR HEX builds stay
+        // isolated because their output is loaded by the AVR emulator.
         const timestamp = Date.now();
-        const projectName = `sketch_${timestamp}`;
-        const projectDir = path.join(this.tempDir, projectName);
+        const boardCacheName = board.toLowerCase().replace(/[^a-z0-9_-]+/g, '_');
+        const projectName = isArmBoard ? `sketch_${boardCacheName}` : `sketch_${timestamp}`;
+        const cacheFolder = isStm32Board ? 'stm32-cache' : 'esp32-cache';
+        const projectDir = isArmBoard
+            ? path.join(this.tempDir, cacheFolder, projectName)
+            : path.join(this.tempDir, projectName);
         const sketchFile = path.join(projectDir, `${projectName}.ino`);
 
         // ✅ CRITICAL FIX: Declare these outside try block so catch can access them
@@ -99,7 +205,9 @@ class ArduinoCompiler {
             console.log('═══════════════════════════════════════\n');
 
             // Check if sketch uses Servo library
-            usesServo = await servoInjector.sketchUsesServo(code);
+            // The injected Servo shim is only for the AVR emulator. ARM boards
+            // must resolve their own architecture-compatible library/core.
+            usesServo = isAvrBoard && await servoInjector.sketchUsesServo(code);
 
             if (usesServo) {
                 console.log('🎯 Detected Servo library usage - injecting Servo source files...');
@@ -110,26 +218,48 @@ class ArduinoCompiler {
             console.log('🔧 Running arduino-cli compile...');
             const buildPath = path.join(projectDir, 'build');
 
-            // ✅ CRITICAL: Compile WITHOUT bootloader for AVR8.js compatibility
-            // Bootloader waits for serial upload which causes infinite loops in emulator
-            // This flag tells arduino-cli to generate code that starts immediately at 0x0000
-            const arduinoCliPath = 'C:\\Users\\tharu\\Arduino CLI\\\\arduino-cli.exe';
+            // ✅ FIX: Use dynamically discovered arduino-cli path (not hardcoded)
+            const arduinoCliPath = this.findArduinoCLI();
 
-            // ✅ FORCE Servo library inclusion by specifying library path
-            const avrLibPath = path.join(process.env.LOCALAPPDATA || process.env.HOME,
-                'Arduino15/packages/arduino/hardware/avr/1.8.6/libraries');
+            // ✅ FIX: Dynamically discover AVR core libraries path (not hardcoded 1.8.6)
+            const avrCorePath = isAvrBoard ? this.findAvrCorePath() : null;
+            const avrLibPath = avrCorePath ? path.join(avrCorePath, 'libraries') : '';
 
-            const compileCommand = `"${arduinoCliPath}" compile --fqbn ${board} ` +
-                `--build-property "build.bootloader=no" ` +
-                `--libraries "${avrLibPath}" ` +
-                `--build-path "${buildPath}" "${projectDir}"`;
+            // Remove stale artifacts so a failed build cannot reuse old firmware.
+            if (isArmBoard) {
+                const previousFirmware = path.join(buildPath, `${projectName}.ino.bin`);
+                if (fs.existsSync(previousFirmware)) fs.unlinkSync(previousFirmware);
+                const previousMergedFirmware = path.join(buildPath, `${projectName}.ino.merged.bin`);
+                if (fs.existsSync(previousMergedFirmware)) fs.unlinkSync(previousMergedFirmware);
+                const previousHex = path.join(buildPath, `${projectName}.ino.hex`);
+                if (fs.existsSync(previousHex)) fs.unlinkSync(previousHex);
+                const previousElf = path.join(buildPath, `${projectName}.ino.elf`);
+                if (fs.existsSync(previousElf)) fs.unlinkSync(previousElf);
+            }
+            const compileArgs = ['compile', '--fqbn', board];
+            // Resolve libraries bundled with this project for both boards. This
+            // keeps common display sketches reproducible on fresh installations.
+            const projectLibrariesPath = path.join(__dirname, '..', 'libraries');
+            if (fs.existsSync(projectLibrariesPath)) {
+                compileArgs.push('--libraries', projectLibrariesPath);
+            }
+            if (isAvrBoard) {
+                compileArgs.push('--build-property', 'build.bootloader=no');
+                if (avrLibPath && fs.existsSync(avrLibPath)) {
+                    compileArgs.push('--libraries', avrLibPath);
+                }
+            }
+            compileArgs.push('--build-path', buildPath, projectDir);
+            console.log('📝 Compile command:', arduinoCliPath, compileArgs.join(' '));
 
-            console.log('📝 Compile command:', compileCommand);
-
-            // Execute with explicit shell for Windows compatibility
-            const { stdout, stderr } = await execPromise(compileCommand, {
-                maxBuffer: 10 * 1024 * 1024, // 10MB buffer for large compilation outputs
-                shell: process.platform === 'win32' ? 'cmd.exe' : '/bin/sh'
+            // Run Arduino CLI directly instead of through cmd.exe. This avoids
+            // Windows quoting issues for workspace paths containing spaces and
+            // gives the UI a bounded failure response if a toolchain hangs.
+            const compileTimeout = isArmBoard ? 5 * 60 * 1000 : 2 * 60 * 1000;
+            const { stdout, stderr } = await execFilePromise(arduinoCliPath, compileArgs, {
+                maxBuffer: 10 * 1024 * 1024,
+                timeout: compileTimeout,
+                windowsHide: true,
             });
 
             console.log('✅ Compilation successful!');
@@ -139,6 +269,75 @@ class ArduinoCompiler {
             if (warnings.length > 0) {
                 console.log(`⚠️ Compilation warnings: ${warnings.length} `);
                 warnings.forEach((warning, i) => console.log(`   ${i + 1}. ${warning} `));
+            }
+
+            // ARM firmware is not AVR Intel HEX for AVR8js. Return target
+            // metadata for ESP32/STM32 instead of sending it to the Uno CPU.
+            if (isEsp32Board) {
+                const binFile = path.join(buildPath, `${projectName}.ino.bin`);
+                if (!fs.existsSync(binFile)) {
+                    const files = fs.existsSync(buildPath) ? fs.readdirSync(buildPath) : [];
+                    throw new Error(`ESP32 firmware binary not found. Build output: ${files.join(', ') || 'empty'}`);
+                }
+
+                const firmwareSize = fs.statSync(binFile).size;
+                const mergedFirmwarePath = path.join(buildPath, `${projectName}.ino.merged.bin`);
+                if (!fs.existsSync(mergedFirmwarePath)) {
+                    const files = fs.existsSync(buildPath) ? fs.readdirSync(buildPath) : [];
+                    throw new Error(`Arduino CLI did not create the merged ESP32 flash image for ESP32 flashing. Build output: ${files.join(', ') || 'empty'}`);
+                }
+                const elfFile = path.join(buildPath, `${projectName}.ino.elf`);
+                if (!fs.existsSync(elfFile)) {
+                    throw new Error(`ESP32 ELF file not found at ${elfFile}.`);
+                }
+                console.log(`♻️ Preserving ESP32 build cache at ${buildPath}`);
+                return {
+                    success: true,
+                    errors: [],
+                    warnings,
+                    binaryData: null,
+                    firmwareFormat: 'ESP32 application binary (.bin)',
+                    metadata: {
+                        board,
+                        architecture: 'ESP32',
+                        compiledAt: new Date().toISOString(),
+                        firmwareSize,
+                        firmwarePath: binFile,
+                        mergedFirmwarePath,
+                        mergedFirmwareSize: fs.statSync(mergedFirmwarePath).size,
+                        elfPath: elfFile
+                    }
+                };
+            }
+
+            if (isStm32Board) {
+                const buildFiles = fs.existsSync(buildPath) ? fs.readdirSync(buildPath) : [];
+                const binFile = path.join(buildPath, `${projectName}.ino.bin`);
+                const hexFile = path.join(buildPath, `${projectName}.ino.hex`);
+                const elfFile = path.join(buildPath, `${projectName}.ino.elf`);
+                const firmwarePath = fs.existsSync(binFile) ? binFile : fs.existsSync(hexFile) ? hexFile : null;
+                if (!firmwarePath || !fs.existsSync(elfFile)) {
+                    throw new Error(`STM32 build completed without the expected firmware image and ELF. Build output: ${buildFiles.join(', ') || 'empty'}`);
+                }
+
+                const firmwareFormat = firmwarePath.endsWith('.bin') ? 'STM32 binary (.bin)' : 'STM32 Intel HEX (.hex)';
+                console.log(`♻️ Preserving STM32 build cache at ${buildPath}`);
+                return {
+                    success: true,
+                    errors: [],
+                    warnings,
+                    binaryData: null,
+                    firmwareFormat,
+                    metadata: {
+                        board,
+                        architecture,
+                        compiledAt: new Date().toISOString(),
+                        firmwareSize: fs.statSync(firmwarePath).size,
+                        firmwarePath,
+                        elfPath: elfFile,
+                        hexPath: fs.existsSync(hexFile) ? hexFile : null,
+                    },
+                };
             }
 
             // Find and parse HEX file (now in explicit build path)
@@ -171,16 +370,25 @@ class ArduinoCompiler {
             try {
                 console.log('🔧 Generating bootloader-free HEX for AVR8.js...');
 
-                // Find avr-objcopy dynamically (works with any avr-gcc version)
-                const arduinoPath = path.join(process.env.LOCALAPPDATA || process.env.HOME, 'Arduino15');
-                const objcopyPattern = path.join(arduinoPath, 'packages/arduino/tools/avr-gcc/*/bin/avr-objcopy.exe');
+                // ✅ FIX: Find avr-objcopy dynamically with forward slashes for glob
+                const arduinoPath = path.join(
+                    process.env.LOCALAPPDATA || process.env.HOME || os.homedir(),
+                    'Arduino15'
+                );
+                // ✅ BUG FIX: glob.sync requires forward slashes on Windows
+                const objcopyPattern = path.join(
+                    arduinoPath, 'packages', 'arduino', 'tools', 'avr-gcc', '*', 'bin',
+                    process.platform === 'win32' ? 'avr-objcopy.exe' : 'avr-objcopy'
+                ).replace(/\\/g, '/');
 
+                console.log('🔍 Searching for avr-objcopy with pattern:', objcopyPattern);
                 const objcopyFiles = glob.sync(objcopyPattern);
                 if (objcopyFiles.length === 0) {
                     throw new Error('avr-objcopy not found in Arduino installation');
                 }
 
-                const objcopyPath = objcopyFiles[0]; // Use first match
+                // Resolve the glob result to an absolute path
+                const objcopyPath = path.resolve(objcopyFiles[0]);
                 console.log('📍 Found avr-objcopy:', objcopyPath);
 
                 // Use avr-objcopy to remove bootloader sections (keep vectors for ISRs)
@@ -238,22 +446,28 @@ class ArduinoCompiler {
             };
 
         } catch (error) {
-            console.error('❌ Compilation failed:', error.message);
+            let failureMessage = error.code === 'ETIMEDOUT'
+                ? `Arduino CLI compilation exceeded ${isArmBoard ? '5' : '2'} minutes and was stopped. Check that the selected board core and required libraries are installed, then try again.`
+                : error.message;
+            if (isStm32Board && /platform .*not found|platform not installed|missing fqbn/i.test(failureMessage)) {
+                failureMessage = 'The STM32duino board core is not installed for this Arduino CLI. Add the STM32duino board index, run "arduino-cli core update-index", then install "STMicroelectronics:stm32" and restart the backend.';
+            }
+            console.error('❌ Compilation failed:', failureMessage);
 
             // Parse compilation errors
-            const errors = this.parseErrors(error.stderr || error.message);
+            const errors = this.parseErrors(error.stderr || failureMessage);
 
             // Cleanup injected Servo library and project directory
             if (usesServo) {
                 await servoInjector.cleanupServoLibrary(projectDir);
             }
-            if (fs.existsSync(projectDir)) {
+            if (isAvrBoard && fs.existsSync(projectDir)) {
                 this.cleanup(projectDir);
             }
 
             return {
                 success: false,
-                error: error.message,
+                error: failureMessage,
                 errors: errors,
                 warnings: [],
                 hex: null,
@@ -321,7 +535,10 @@ class ArduinoCompiler {
         for (const line of errorLines) {
             // Match typical GCC error format: "file:line:col: error: message"
             if (line.includes('error:')) {
-                const cleaned = line.replace(/^.*error:\s*/, '').trim();
+                const location = line.match(/:(\d+):(\d+):\s*error:\s*(.*)$/);
+                const cleaned = location
+                    ? `Line ${location[1]}, column ${location[2]}: ${location[3].trim()}`
+                    : line.replace(/^.*error:\s*/, '').trim();
                 if (cleaned) errors.push(cleaned);
             }
         }

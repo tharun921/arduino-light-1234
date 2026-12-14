@@ -83,11 +83,11 @@ export class Timer1Emulator {
             'Fast PWM (10-bit)',         // 7
             'Phase/Freq Correct (ICR1)', // 8
             'Phase/Freq Correct (OCR1A)',// 9
-            'Phase Correct PWM (ICR1)',  // 10 ← Servo library uses this!
+            'Phase Correct PWM (ICR1)',  // 10; not the project's selected servo profile
             'Phase Correct PWM (OCR1A)', // 11
             'CTC (ICR1)',                // 12
             'Reserved',                  // 13
-            'Fast PWM (ICR1)',           // 14
+            'Fast PWM (ICR1)',           // 14; selected by the project's servo profile
             'Fast PWM (OCR1A)',          // 15
         ];
 

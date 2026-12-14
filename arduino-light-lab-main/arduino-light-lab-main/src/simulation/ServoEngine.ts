@@ -13,7 +13,7 @@
  *   2000μs → 180° (fully clockwise)
  * 
  * Features:
- * ✅ 1. Realistic speed (SG90: 500°/s)
+ * ✅ 1. Smooth visual movement at the modeled servo speed
  * ✅ 2. Torque simulation (1.8 kg·cm max)
  * ✅ 3. Load/stall detection
  * ✅ 4. Deadband (prevents jitter)
@@ -38,7 +38,9 @@ export interface ServoState {
     isActive: boolean;
 
     // ✅ FEATURE 1: Speed (Time-based movement)
-    speed: number; // degrees per second (SG90: ~500°/s based on 0.12s/60°)
+    speed: number; // degrees per second for visual arm movement
+    acceleration: number; // degrees per second squared
+    velocity: number; // current signed movement speed in degrees per second
     lastUpdateTime: number; // For smooth animation
 
     // ✅ FEATURE 2 & 3: Torque & Load (Mechanical simulation)
@@ -109,9 +111,12 @@ export class ServoEngine {
             lastPulseTime: null,
             isActive: false,
 
-            // ✅ FEATURE 1: Speed (60°/s - slower for clearly visible smooth animation)
-            // 60°/s means: 90° movement takes 1.5 seconds, 180° takes 3 seconds
-            speed: 60, // degrees per second (slower for visibly smooth movement like a fan)
+            // ✅ FEATURE 1: Speed (120°/s - realistic SG90 servo speed)
+            // 120°/s means: 90° movement takes 0.75 seconds, 180° takes 1.5 seconds
+            // Real SG90 is ~500°/s, but 120°/s looks smooth and realistic in simulation
+            speed: 360, // degrees per second, close to a small hobby servo without snapping
+            acceleration: 6000, // ramp quickly while smoothing each angle change
+            velocity: 0,
             lastUpdateTime: performance.now(), // Use real wall-clock time for smooth animation
 
             // ✅ FEATURE 2 & 3: Torque & Load (SG90 specs at 4.8V)
@@ -232,7 +237,7 @@ export class ServoEngine {
 
     /**
      * Convert PWM pulse width to servo angle
-     * Standard mapping: 1000μs = 0°, 1500μs = 90°, 2000μs = 180°
+     * Default Arduino Servo.attach(pin) calibration.
      */
     private pulseWidthToAngle(pulseWidth: number): number | null {
         // Validate pulse width range (500-2500μs typical servo range)
@@ -241,10 +246,8 @@ export class ServoEngine {
             return null;
         }
 
-        // Linear mapping: 1000-2000μs → 0-180°
-        // Formula: angle = (pulseWidth - 1000) * 180 / 1000
-        const minPulse = 1000; // μs for 0°
-        const maxPulse = 2000; // μs for 180°
+        const minPulse = 544;
+        const maxPulse = 2400; // μs for 180°
 
         // Clamp pulse width to valid range
         const clampedPulse = Math.max(minPulse, Math.min(maxPulse, pulseWidth));
@@ -296,7 +299,9 @@ export class ServoEngine {
             // ✅ FEATURE 4: Deadband - only move if difference is significant
             const angleDifference = servo.targetAngle - servo.currentAngle;
             if (Math.abs(angleDifference) < servo.deadband) {
-                // Within deadband - don't move (prevents jitter)
+                servo.currentAngle = servo.targetAngle;
+                servo.velocity = 0;
+                servo.lastUpdateTime = now;
                 return;
             }
 
@@ -304,43 +309,45 @@ export class ServoEngine {
             const deltaTime = (now - servo.lastUpdateTime) / 1000; // Convert to seconds
             servo.lastUpdateTime = now;
 
-
-            // ✅ Prevent division by zero or negative time
+            // ✅ Prevent division by zero, negative time, or huge jumps (e.g. tab was inactive)
             if (deltaTime <= 0) {
+                return;
+            }
+            if (deltaTime > 0.1) {
+                servo.velocity = 0;
                 return;
             }
 
             // Store previous angle for comparison
+            const absRemaining = Math.abs(angleDifference);
+            const direction = Math.sign(angleDifference);
+            const brakingSpeed = Math.sqrt(2 * servo.acceleration * absRemaining);
+            const desiredVelocity = direction * Math.min(servo.speed, brakingSpeed);
+            const maxVelocityChange = servo.acceleration * deltaTime;
+            const velocityChange = Math.max(
+                -maxVelocityChange,
+                Math.min(maxVelocityChange, desiredVelocity - servo.velocity)
+            );
             const previousAngle = servo.currentAngle;
+            const previousVelocity = servo.velocity;
+            servo.velocity += velocityChange;
+            servo.currentAngle += (previousVelocity + servo.velocity) * 0.5 * deltaTime;
 
-            // Calculate maximum angle change based on speed and time
-            const maxAngleChange = servo.speed * deltaTime; // degrees
-
-            // Move towards target, limited by speed
-            if (angleDifference > 0) {
-                // Need to increase angle
-                servo.currentAngle += Math.min(maxAngleChange, angleDifference);
-            } else {
-                // Need to decrease angle
-                servo.currentAngle += Math.max(-maxAngleChange, angleDifference);
+            if ((servo.targetAngle - previousAngle) * (servo.targetAngle - servo.currentAngle) <= 0) {
+                servo.currentAngle = servo.targetAngle;
+                servo.velocity = 0;
             }
 
             // Clamp to valid range
             servo.currentAngle = Math.max(0, Math.min(180, servo.currentAngle));
 
-            // ✅ Notify UI if angle changed by at least 0.1 degrees (ultra-smooth updates)
-            // Reduced from 1° → 0.5° → 0.1° for buttery-smooth movement
-            const angleChangedSignificantly = Math.abs(servo.currentAngle - previousAngle) >= 0.1;
+            // ✅ Notify UI for every small change (0.05°) for buttery-smooth animation
+            const angleChangedSignificantly = Math.abs(servo.currentAngle - previousAngle) >= 0.05;
             const reachedTarget = Math.abs(servo.currentAngle - servo.targetAngle) < servo.deadband;
 
             if (angleChangedSignificantly || reachedTarget) {
                 this.notifyAngleChange(servo.instanceId, servo.currentAngle);
             }
-
-            // ✅ DEBUG: Log servo movement
-            console.log(
-                `[SERVO] ${servo.instanceId}: current=${servo.currentAngle.toFixed(1)}° target=${servo.targetAngle.toFixed(1)}° (moving ${angleDifference > 0 ? '↑' : '↓'})`
-            );
         });
     }
 
@@ -357,42 +364,40 @@ export class ServoEngine {
     }
 
     /**
-     * ✅ WOKWI APPROACH: Set servo angle from Timer1 registers
-     * Arduino Servo library uses Timer1 OCR registers, not PORT pins
-     * This method observes OCR1A/OCR1B and directly sets the servo angle
+     * Apply the project's simplified Timer1-to-angle profile.
+     * This observes OCR1A/OCR1B and updates the virtual servo; it does not
+     * reproduce the standard AVR Servo library's compare-interrupt waveform.
      */
     setAngleFromTimer1(instanceId: string, ocr: number, icr: number): void {
         const servo = this.servos.get(instanceId);
         if (!servo) return;
 
-        // Validate Timer1 configuration (Servo library uses ICR1 = 40000)
+        // Validate the project's configured profile (ICR1 = 40000).
         if (icr !== 40000) {
             console.warn(`⚠️ [${instanceId}] Invalid ICR1 value: ${icr} (expected 40000 for Servo library)`);
             return;
         }
 
         // Calculate pulse width from OCR value
-        // Servo library: Phase Correct PWM, prescaler 8, ICR1 = 40000
-        // Clock: 16MHz / 8 / 2 / 40000 = 50Hz
-        // Pulse width (μs) = (OCR / ICR1) * 20000
+        // Project profile: Fast PWM mode 14, prescaler 8, ICR1 = 40000.
+        // This gives an approximately 20ms frame. Model pulse width as
+        // (OCR / ICR1) * 20000us; this is a visual approximation, not a
+        // hardware measurement.
         const pulseWidthUs = Math.round((ocr / icr) * 20000);
 
         // Convert pulse width to angle
         const angle = this.pulseWidthToAngle(pulseWidthUs);
 
-
         if (angle !== null) {
+            // ✅ FIX: Only set TARGET angle — let updateServoAngle() handle smooth interpolation
+            // Previously this also set currentAngle = angle, causing the horn to JUMP instantly
             servo.targetAngle = angle;
-            // ✅ IMMEDIATELY set current angle to target - CSS handles smooth animation
-            servo.currentAngle = angle;
             servo.isStalled = false;
             servo.isActive = true;
 
-            console.log(`🦾 [${instanceId}] Timer1: OCR=${ocr} → ${pulseWidthUs}µs → target ${angle.toFixed(1)}°`);
+            console.log(`🦾 [${instanceId}] Timer1: OCR=${ocr} → ${pulseWidthUs}µs → target ${angle.toFixed(1)}° (current: ${servo.currentAngle.toFixed(1)}°)`);
 
-            // ✅ IMMEDIATELY notify UI - CSS transition handles smooth visual animation
-            // The CSS `transition: 0.8s ease-in-out` creates the smooth movement
-            this.notifyAngleChange(instanceId, angle);
+            // ✅ Do NOT notify UI here — updateServoAngle() will do it smoothly at 60fps
         }
     }
 

@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="260" height="380" viewBox="0 0 260 380" role="img" aria-labelledby="title desc">
+  <title id="title">STM32 Nucleo-32 L031K6 development board</title>
+  <desc id="desc">Top-down Nucleo-32 board with ST-LINK/V2-1 and Micro-AB USB, STM32L031K6 MCU, reset button, COM, power and user LEDs, and two 15-pin Arduino Nano-compatible headers.</desc>
+  <defs>
+    <linearGradient id="pcb" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#18775b"/><stop offset=".5" stop-color="#138260"/><stop offset="1" stop-color="#075543"/></linearGradient>
+    <linearGradient id="metal" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#edf0ed"/><stop offset=".5" stop-color="#aab4b4"/><stop offset="1" stop-color="#6f7b7e"/></linearGradient>
+    <linearGradient id="chip" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#333b3d"/><stop offset="1" stop-color="#12181a"/></linearGradient>
+    <filter id="shadow" x="-20%" y="-8%" width="140%" height="120%"><feDropShadow dx="0" dy="4" stdDeviation="4" flood-color="#10231f" flood-opacity=".32"/></filter>
+    <g id="sock"><rect x="-5.6" y="-5.6" width="11.2" height="11.2" rx="1.5" fill="#111719" stroke="#384346" stroke-width="1"/><rect x="-3.1" y="-3.1" width="6.2" height="6.2" rx="1" fill="#282f31" stroke="#070c0e" stroke-width=".7"/><circle r="1.1" fill="#b6a54d"/></g>
+  </defs>
+  <g filter="url(#shadow)">
+    <rect x="12" y="12" width="236" height="356" rx="9" fill="url(#pcb)" stroke="#064b3b" stroke-width="2.5"/>
+    <path d="M19 19h222v342H19z" fill="none" stroke="#9ad1b2" stroke-opacity=".28" stroke-width="1"/>
+    <path d="M34 95h25v12h18m103-55h22v-18h21m-196 88h23v17h17m65 61h23v-15h21m-127 38h21v-16h17m78 81h20v-17h21m-106 43h22v14h21" fill="none" stroke="#c2e0b2" stroke-opacity=".2" stroke-width="1.2"/>
+    <!-- ST-LINK/V2-1 section and Micro-AB connector -->
+    <rect x="169" y="6" width="51" height="24" rx="5" fill="url(#metal)" stroke="#59676a" stroke-width="2"/>
+    <rect x="175" y="10" width="39" height="16" rx="4" fill="#1c2528" stroke="#c7cdca" stroke-width="1"/>
+    <path d="M181 13h27v10h-27z" fill="#080e10" stroke="#445153" stroke-width=".8"/>
+    <text x="195" y="44" text-anchor="middle" fill="#d7eee1" font-family="Arial,sans-serif" font-size="5.5" font-weight="700">USB CN1</text>
+    <rect x="51" y="28" width="72" height="45" rx="5" fill="#152326" stroke="#8fa39e" stroke-width="1.5"/>
+    <rect x="62" y="36" width="49" height="27" rx="2" fill="#080e10" stroke="#687a75"/>
+    <text x="86.5" y="52" text-anchor="middle" fill="#e4ebe7" font-family="Arial,sans-serif" font-size="7.7" font-weight="700">ST-LINK</text>
+    <text x="86.5" y="69" text-anchor="middle" fill="#a7c8b7" font-family="Arial,sans-serif" font-size="5.1">V2-1</text>
+    <circle cx="34" cy="39" r="4" fill="#45cf7c" stroke="#e8f7e7"/><circle cx="34" cy="53" r="4" fill="#e04a45" stroke="#ffe4dd"/>
+    <text x="41" y="41" fill="#dcece2" font-family="Arial,sans-serif" font-size="4.8">LD1 COM</text><text x="41" y="55" fill="#dcece2" font-family="Arial,sans-serif" font-size="4.8">RX/TX</text>
+    <!-- Reserved ST-LINK SWD header and bridge components -->
+    <g fill="#1a2527" stroke="#a7b8b1" stroke-width="1"><rect x="153" y="52" width="8" height="8" rx="1"/><rect x="165" y="52" width="8" height="8" rx="1"/><rect x="177" y="52" width="8" height="8" rx="1"/><rect x="189" y="52" width="8" height="8" rx="1"/></g>
+    <g fill="#b8c7bd"><circle cx="157" cy="56" r="1.2"/><circle cx="169" cy="56" r="1.2"/><circle cx="181" cy="56" r="1.2"/><circle cx="193" cy="56" r="1.2"/></g>
+    <text x="175" y="68" text-anchor="middle" fill="#cce3d4" font-family="Arial,sans-serif" font-size="4.4">CN2 SWD</text>
+    <rect x="145" y="79" width="16" height="11" rx="2" fill="#a9b7ae" stroke="#63746d"/><text x="153" y="87" text-anchor="middle" fill="#3e5550" font-family="Arial,sans-serif" font-size="4.3">SB</text>
+    <rect x="168" y="79" width="16" height="11" rx="2" fill="#a9b7ae" stroke="#63746d"/><text x="176" y="87" text-anchor="middle" fill="#3e5550" font-family="Arial,sans-serif" font-size="4.3">SB</text>
+    <text x="130" y="103" text-anchor="middle" fill="#e5f3ea" font-family="Arial,sans-serif" font-size="8.5" font-weight="700">NUCLEO-L031K6</text>
+    <text x="130" y="113" text-anchor="middle" fill="#b7d9c5" font-family="Arial,sans-serif" font-size="5.5">MB1180 · STM32L031K6T6</text>
+    <!-- STM32 LQFP32, 32 kHz crystal, reset switch and passives -->
+    <rect x="141" y="208" width="55" height="55" rx="3" fill="#9aa69f" stroke="#c9d2cb" stroke-width="1.2"/>
+    <g fill="#c5d0c9"><path d="M137 214h4v3h-4zm0 7h4v3h-4zm0 7h4v3h-4zm0 7h4v3h-4zm0 7h4v3h-4zm0 7h4v3h-4zm55-35h4v3h-4zm0 7h4v3h-4zm0 7h4v3h-4zm0 7h4v3h-4zm0 7h4v3h-4zm0 7h4v3h-4z"/><path d="M147 204h3v4h-3zm7 0h3v4h-3zm7 0h3v4h-3zm7 0h3v4h-3zm7 0h3v4h-3zm7 0h3v4h-3zm-35 59h3v4h-3zm7 0h3v4h-3zm7 0h3v4h-3zm7 0h3v4h-3zm7 0h3v4h-3zm7 0h3v4h-3z"/></g>
+    <rect x="146" y="213" width="45" height="45" rx="2" fill="url(#chip)" stroke="#12191a" stroke-width="1.4"/>
+    <circle cx="151" cy="218" r="2" fill="#c3ccc5"/><text x="168.5" y="234" text-anchor="middle" fill="#edf0ea" font-family="Arial,sans-serif" font-size="7.5" font-weight="700">STM32</text><text x="168.5" y="245" text-anchor="middle" fill="#adb9b4" font-family="Arial,sans-serif" font-size="5.5">L031K6</text>
+    <rect x="123" y="180" width="17" height="11" rx="3" fill="url(#metal)" stroke="#77837d"/><text x="131.5" y="188" text-anchor="middle" fill="#3b5150" font-family="Arial,sans-serif" font-size="4.4">32K</text>
+    <g fill="#c3c9bd" stroke="#63746d" stroke-width=".8"><rect x="89" y="196" width="14" height="9" rx="1"/><rect x="90" y="209" width="12" height="8" rx="1"/><rect x="110" y="229" width="12" height="8" rx="1"/><rect x="205" y="210" width="12" height="8" rx="1"/><rect x="204" y="225" width="14" height="9" rx="1"/><rect x="206" y="247" width="12" height="8" rx="1"/></g>
+    <rect x="73" y="225" width="31" height="28" rx="4" fill="#9aa9a3" stroke="#d4ddd7" stroke-width="1.4"/><circle cx="88.5" cy="238" r="8" fill="#30393a" stroke="#e6ece7" stroke-width="1.4"/><text x="88.5" y="260" text-anchor="middle" fill="#dcece2" font-family="Arial,sans-serif" font-size="5.4" font-weight="700">B1 RESET</text>
+    <circle cx="86" cy="292" r="4.2" fill="#e24e43" stroke="#ffddd3" stroke-width="1"/><text x="94" y="294" fill="#d6eadf" font-family="Arial,sans-serif" font-size="5.1">LD2 PWR</text>
+    <circle cx="162" cy="286" r="4.2" fill="#47d27c" stroke="#e5f6e4" stroke-width="1"/><text x="170" y="288" fill="#d6eadf" font-family="Arial,sans-serif" font-size="5.1">LD3 USER</text>
+    <text x="130" y="338" text-anchor="middle" fill="#e4f2e9" font-family="Arial,sans-serif" font-size="6.3" font-weight="700">ARDUINO NANO CN3 / CN4</text>
+    <text x="130" y="348" text-anchor="middle" fill="#add3be" font-family="Arial,sans-serif" font-size="5.2">32 MHz · 32 KB FLASH · 32-PIN MCU</text>
+  </g>
+  <!-- Two 15-pin female Arduino Nano connectors; anchors match componentsData.ts. -->
+  <g><use href="#sock" x="24" y="126"/><use href="#sock" x="24" y="140.5"/><use href="#sock" x="24" y="155"/><use href="#sock" x="24" y="169.5"/><use href="#sock" x="24" y="184"/><use href="#sock" x="24" y="198.5"/><use href="#sock" x="24" y="213"/><use href="#sock" x="24" y="227.5"/><use href="#sock" x="24" y="242"/><use href="#sock" x="24" y="256.5"/><use href="#sock" x="24" y="271"/><use href="#sock" x="24" y="285.5"/><use href="#sock" x="24" y="300"/><use href="#sock" x="24" y="314.5"/><use href="#sock" x="24" y="329"/>
+    <use href="#sock" x="236" y="126"/><use href="#sock" x="236" y="140.5"/><use href="#sock" x="236" y="155"/><use href="#sock" x="236" y="169.5"/><use href="#sock" x="236" y="184"/><use href="#sock" x="236" y="198.5"/><use href="#sock" x="236" y="213"/><use href="#sock" x="236" y="227.5"/><use href="#sock" x="236" y="242"/><use href="#sock" x="236" y="256.5"/><use href="#sock" x="236" y="271"/><use href="#sock" x="236" y="285.5"/><use href="#sock" x="236" y="300"/><use href="#sock" x="236" y="314.5"/><use href="#sock" x="236" y="329"/></g>
+  <g font-family="Arial,sans-serif" font-size="5.2" font-weight="700" fill="#e2f1e7">
+    <text x="34" y="128">D1 / PA9</text><text x="34" y="142.5">D0 / PA10</text><text x="34" y="157">NRST</text><text x="34" y="171.5">GND</text><text x="34" y="186">D2 / PA12</text><text x="34" y="200.5">D3 / PB0</text><text x="34" y="215">D4 / PB7</text><text x="34" y="229.5">D5 / PB6</text><text x="34" y="244">D6 / PB1</text><text x="34" y="258.5">D7 / PC14</text><text x="34" y="273">D8 / PC15</text><text x="34" y="287.5">D9 / PA8</text><text x="34" y="302">D10 / PA11</text><text x="34" y="316.5">D11 / PB5</text><text x="34" y="331">D12 / PB4</text>
+    <text x="226" y="128" text-anchor="end">VIN</text><text x="226" y="142.5" text-anchor="end">GND</text><text x="226" y="157" text-anchor="end">NRST</text><text x="226" y="171.5" text-anchor="end">5V</text><text x="226" y="186" text-anchor="end">A7 / PA2</text><text x="226" y="200.5" text-anchor="end">A6 / PA7</text><text x="226" y="215" text-anchor="end">A5 / PA6</text><text x="226" y="229.5" text-anchor="end">A4 / PA5</text><text x="226" y="244" text-anchor="end">A3 / PA4</text><text x="226" y="258.5" text-anchor="end">A2 / PA3</text><text x="226" y="273" text-anchor="end">A1 / PA1</text><text x="226" y="287.5" text-anchor="end">A0 / PA0</text><text x="226" y="302" text-anchor="end">AREF</text><text x="226" y="316.5" text-anchor="end">3V3</text><text x="226" y="331" text-anchor="end">D13 / PB3</text>
+  </g>
+</svg>

@@ -2,6 +2,7 @@
 export interface ComponentPin {
   id: string;
   label: string;
+  warning?: string;
   x: number;
   y: number;
   type: "digital" | "analog" | "power" | "ground" | "data";

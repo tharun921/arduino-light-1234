@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Card } from "@/components/ui/card";
@@ -11,421 +11,93 @@ import {
   FileCode,
   CheckCircle,
   AlertCircle,
-  AlertTriangle,
 } from "lucide-react";
 import { toast } from "sonner";
 
 interface CodeEditorProps {
   onClose: () => void;
-  onCompile?: (code: string) => void;
+  onCompile?: (code: string, run: boolean) => Promise<boolean>;
   onCodeChange?: (code: string) => void;
   value?: string; // External code value to sync with
+  compilerOutput?: string;
+  simulationScreenshot?: string | null;
+  runRequestId?: number;
+  boardName?: "Arduino UNO" | "ESP32 DevKit V1" | "STM32 Blue Pill F103C8" | "STM32 Nucleo-64 C031C6" | "STM32 Nucleo-32 L031K6";
 }
 
-interface SyntaxError {
-  line: number;
-  message: string;
-  type: "error" | "warning";
-}
-
+const createStarterSketch = (pin: string | number) => [
+  "void setup() {",
+  "  pinMode(" + pin + ", OUTPUT);",
+  "  Serial.begin(9600);",
+  '  Serial.println("Arduino is ready!");',
+  "}",
+  "",
+  "void loop() {",
+  "  digitalWrite(" + pin + ", HIGH);",
+  "  delay(1000);",
+  "  digitalWrite(" + pin + ", LOW);",
+  "  delay(1000);",
+  '  Serial.println("LED blinked!");',
+  "}",
+].join("\n");
 export const CodeEditor = ({
   onClose,
   onCompile,
   onCodeChange,
   value: externalValue,
+  compilerOutput = "",
+  simulationScreenshot = null,
+  runRequestId = 0,
+  boardName = "Arduino UNO",
 }: CodeEditorProps) => {
-  const [code, setCode] = useState(externalValue || `void setup() {
-  // Set pin 9 as output for LED
-  pinMode(9, OUTPUT);
-
-  Serial.begin(9600);
-  Serial.println("Arduino is ready!");
-}
-
-void loop() {
-  // Blink the LED
-  digitalWrite(9, HIGH);
-  delay(1000);
-  digitalWrite(9, LOW);
-  delay(1000);
-
-  Serial.println("LED blinked!");
-}`);
+  const isStm32Target = boardName.startsWith("STM32");
+  const starterPin = boardName === "ESP32 DevKit V1" ? 2 : isStm32Target ? "LED_BUILTIN" : 9;
+  const [code, setCode] = useState(externalValue || createStarterSketch(starterPin));
 
   const [status, setStatus] = useState<
     "idle" | "compiling" | "success" | "error"
   >("idle");
-  const [syntaxErrors, setSyntaxErrors] = useState<SyntaxError[]>([]);
+  const [lastActionWasRun, setLastActionWasRun] = useState(false);
+  const [editorScrollTop, setEditorScrollTop] = useState(0);
+  const codeRef = useRef(code);
 
   // Sync with external value when it changes
   useEffect(() => {
     if (externalValue !== undefined && externalValue !== code) {
       console.log('🔄 CodeEditor syncing with external value:', externalValue);
+      codeRef.current = externalValue;
       setCode(externalValue);
     }
   }, [externalValue]);
 
-  // Comprehensive Arduino syntax validation
-  const validateArduinoCode = (code: string): SyntaxError[] => {
-    const errors: SyntaxError[] = [];
-    const lines = code.split("\n");
+  useEffect(() => {
+    codeRef.current = code;
+  }, [code]);
 
-    // Check for required functions
-    if (!code.includes("void setup()")) {
-      errors.push({
-        line: 1,
-        message: "Missing required function: void setup()",
-        type: "error",
-      });
-    }
-
-    if (!code.includes("void loop()")) {
-      errors.push({
-        line: 1,
-        message: "Missing required function: void loop()",
-        type: "error",
-      });
-    }
-
-    // Check for bracket matching
-    let openBrackets = 0;
-    let openParens = 0;
-
-    lines.forEach((line, index) => {
-      const lineNum = index + 1;
-
-      // Count brackets and parentheses
-      for (const char of line) {
-        if (char === "{") openBrackets++;
-        if (char === "}") openBrackets--;
-        if (char === "(") openParens++;
-        if (char === ")") openParens--;
-
-        // Check for negative bracket count (more closing than opening)
-        if (openBrackets < 0) {
-          errors.push({
-            line: lineNum,
-            message: "Unexpected closing bracket }",
-            type: "error",
-          });
-        }
-        if (openParens < 0) {
-          errors.push({
-            line: lineNum,
-            message: "Unexpected closing parenthesis )",
-            type: "error",
-          });
-        }
-      }
-
-      // Check for missing semicolons (basic check)
-      const trimmedLine = line.trim();
-
-      // Skip lines that don't need semicolons:
-      // - Empty lines, comments, preprocessor directives
-      // - Lines ending with { } ; or , or )
-      // - Function/control flow declarations
-      // - Array element lines (contain only numbers, binary/hex literals, commas)
-      // - Lines that are part of array definitions
-      const isArrayElement = /^(0x[0-9a-fA-F]+|0b[01]+|\d+)\s*,?\s*$/.test(trimmedLine);
-      const endsWithArrayClose = trimmedLine.endsWith('};') || trimmedLine.endsWith('},');
-      const isArrayOrStructLine = trimmedLine.endsWith(',') || isArrayElement || endsWithArrayClose;
-      const isPROGMEM = line.includes('PROGMEM');
-      const isConstArray = line.includes('const ') && line.includes('[]');
-
-      // Check if line ends with function declaration pattern like "void loop()" or "int myFunc()"
-      const isFunctionDeclaration = /^\s*(void|int|float|char|bool|uint\d+_t|long|double|short|byte|String)\s+\w+\s*\([^)]*\)\s*$/.test(trimmedLine);
-
-      // Check if line is library type instantiation like "Adafruit_SSD1306 display(...)"
-      const isLibraryInstantiation = /^\s*\w+\s+\w+\s*\([^)]*\)\s*$/.test(trimmedLine) && trimmedLine.includes('(');
-
-      if (
-        trimmedLine &&
-        !trimmedLine.startsWith("//") &&
-        !trimmedLine.startsWith("/*") &&
-        !trimmedLine.startsWith("*") &&
-        !trimmedLine.endsWith("{") &&
-        !trimmedLine.endsWith("}") &&
-        !trimmedLine.endsWith(";") &&
-        !trimmedLine.endsWith(",") &&
-        !trimmedLine.endsWith(")") &&
-        !trimmedLine.includes("#") &&
-        !isArrayElement &&
-        !isArrayOrStructLine &&
-        !isPROGMEM &&
-        !isConstArray &&
-        !isFunctionDeclaration &&
-        !isLibraryInstantiation &&
-        trimmedLine !== "" &&
-        !trimmedLine.startsWith("void") &&
-        !trimmedLine.startsWith("int") &&
-        !trimmedLine.startsWith("float") &&
-        !trimmedLine.startsWith("char") &&
-        !trimmedLine.startsWith("bool") &&
-        !trimmedLine.startsWith("const") &&
-        !trimmedLine.startsWith("unsigned") &&
-        !trimmedLine.startsWith("String") &&
-        !trimmedLine.startsWith("long") &&
-        !trimmedLine.startsWith("short") &&
-        !trimmedLine.startsWith("byte") &&
-        !trimmedLine.startsWith("uint") &&
-        !trimmedLine.startsWith("Adafruit") &&
-        !trimmedLine.startsWith("if") &&
-        !trimmedLine.startsWith("for") &&
-        !trimmedLine.startsWith("while") &&
-        !trimmedLine.startsWith("else") &&
-        !trimmedLine.startsWith("switch") &&
-        !trimmedLine.startsWith("case") &&
-        !trimmedLine.startsWith("default") &&
-        !trimmedLine.startsWith("return") &&
-        !trimmedLine.startsWith("break") &&
-        !trimmedLine.startsWith("continue") &&
-        !trimmedLine.startsWith("struct") &&
-        !trimmedLine.startsWith("class") &&
-        !trimmedLine.startsWith("public") &&
-        !trimmedLine.startsWith("private") &&
-        !trimmedLine.startsWith("protected")
-      ) {
-        errors.push({
-          line: lineNum,
-          message: "Missing semicolon at end of statement",
-          type: "error",
-        });
-      }
-
-      // Check for invalid pin numbers in common functions
-      const digitaWriteMatch = line.match(
-        /digitalWrite\((\d+),\s*(HIGH|LOW)\)/,
-      );
-      if (digitaWriteMatch) {
-        const pin = parseInt(digitaWriteMatch[1]);
-        if (pin > 13) {
-          errors.push({
-            line: lineNum,
-            message: `Invalid digital pin ${pin}. Arduino UNO digital pins are 0-13`,
-            type: "error",
-          });
-        }
-      }
-
-      const analogWriteMatch = line.match(/analogWrite\((\d+),\s*(\d+)\)/);
-      if (analogWriteMatch) {
-        const pin = parseInt(analogWriteMatch[1]);
-        const value = parseInt(analogWriteMatch[2]);
-
-        // Check PWM pins (3, 5, 6, 9, 10, 11 on Arduino UNO)
-        if (![3, 5, 6, 9, 10, 11].includes(pin)) {
-          errors.push({
-            line: lineNum,
-            message: `Pin ${pin} is not a PWM pin. Use pins 3, 5, 6, 9, 10, or 11 for analogWrite()`,
-            type: "error",
-          });
-        }
-
-        if (value < 0 || value > 255) {
-          errors.push({
-            line: lineNum,
-            message: `analogWrite value ${value} out of range. Must be 0-255`,
-            type: "error",
-          });
-        }
-      }
-
-      const analogReadMatch = line.match(/analogRead\((\d+)\)/);
-      if (analogReadMatch) {
-        const pin = parseInt(analogReadMatch[1]);
-        if (pin > 5) {
-          errors.push({
-            line: lineNum,
-            message: `Invalid analog pin A${pin}. Arduino UNO analog pins are A0-A5`,
-            type: "error",
-          });
-        }
-      }
-
-      const pinModeMatch = line.match(
-        /pinMode\((\d+),\s*(INPUT|OUTPUT|INPUT_PULLUP)\)/,
-      );
-      if (pinModeMatch) {
-        const pin = parseInt(pinModeMatch[1]);
-        if (pin > 13) {
-          errors.push({
-            line: lineNum,
-            message: `Invalid pin ${pin} in pinMode(). Digital pins are 0-13`,
-            type: "error",
-          });
-        }
-      }
-
-      // Check for common typos
-      if (line.includes("digitalwrite") || line.includes("DigitalWrite")) {
-        errors.push({
-          line: lineNum,
-          message: 'Function name should be "digitalWrite" (capital W)',
-          type: "error",
-        });
-      }
-
-      if (line.includes("pinmode") || line.includes("PinMode")) {
-        errors.push({
-          line: lineNum,
-          message: 'Function name should be "pinMode" (capital M)',
-          type: "error",
-        });
-      }
-
-      // Check for undefined variables (basic check)
-      const variableMatch = line.match(/(\w+)\s*=/);
-      if (
-        variableMatch &&
-        !line.includes("int ") &&
-        !line.includes("float ") &&
-        !line.includes("char ") &&
-        !line.includes("bool ") &&
-        !line.includes("String ") &&
-        !line.includes("const ")
-      ) {
-        const varName = variableMatch[1];
-        if (
-          !code.includes(`int ${varName}`) &&
-          !code.includes(`float ${varName}`) &&
-          !code.includes(`char ${varName}`) &&
-          !code.includes(`bool ${varName}`) &&
-          !code.includes(`String ${varName}`) &&
-          !["HIGH", "LOW", "INPUT", "OUTPUT", "INPUT_PULLUP"].includes(varName)
-        ) {
-          errors.push({
-            line: lineNum,
-            message: `Variable '${varName}' may not be declared`,
-            type: "warning",
-          });
-        }
-      }
-
-      // Check for delay validation
-      const delayMatch = line.match(/delay\((\d+)\)/);
-      if (delayMatch) {
-        const delayValue = parseInt(delayMatch[1]);
-        if (delayValue > 10000) {
-          errors.push({
-            line: lineNum,
-            message: `Delay of ${delayValue}ms is very long. Consider using smaller values`,
-            type: "warning",
-          });
-        }
-      }
-    });
-
-    // Final bracket count check
-    if (openBrackets > 0) {
-      errors.push({
-        line: lines.length,
-        message: `Missing ${openBrackets} closing bracket(s) }`,
-        type: "error",
-      });
-    }
-
-    if (openParens > 0) {
-      errors.push({
-        line: lines.length,
-        message: `Missing ${openParens} closing parenthesis(es) )`,
-        type: "error",
-      });
-    }
-
-    return errors;
-  };
-
-  const handleCompile = () => {
-    setStatus("compiling");
-    setSyntaxErrors([]);
-
-    // Validate syntax locally first
-    const errors = validateArduinoCode(code);
-    const hasErrors = errors.some((e) => e.type === "error");
-    const hasWarnings = errors.some((e) => e.type === "warning");
-
-    setSyntaxErrors(errors);
-
-    if (hasErrors) {
+  const compileSketch = async (run: boolean) => {
+    setLastActionWasRun(run);
+    if (!onCompile) {
       setStatus("error");
-      toast.error(
-        `❌ Compilation failed! Found ${errors.filter((e) => e.type === "error").length} error(s)`,
-      );
+      toast.error("The Arduino compiler is unavailable.");
       return;
     }
 
-    // If no local errors, call the real compiler
-    if (onCompile) {
-      // Real compilation happens here - this will use Arduino CLI + AVR8.js
-      onCompile(code);
-
-      // Set success after a delay (real compilation is async)
-      setTimeout(() => {
-        setStatus("success");
-        if (hasWarnings) {
-          toast.warning(
-            `⚠️ Compiled with ${errors.filter((e) => e.type === "warning").length} warning(s)`,
-          );
-        } else {
-          toast.success("✅ Code compiled successfully!");
-        }
-      }, 1500);
-    } else {
-      // Fallback if no onCompile provided
-      setStatus("success");
-      toast.success("✅ Code validated successfully!");
-    }
-  };
-
-  const handleUpload = async () => {
-    // Upload means: compile with Arduino CLI and upload to AVR8js
-    console.log('🚀 Upload button clicked - starting real compilation...');
     setStatus("compiling");
-    setSyntaxErrors([]);
-
-    // Validate syntax locally first
-    const errors = validateArduinoCode(code);
-    const hasErrors = errors.some((e) => e.type === "error");
-    const hasWarnings = errors.some((e) => e.type === "warning");
-
-    setSyntaxErrors(errors);
-
-    if (hasErrors) {
+    try {
+      const succeeded = await onCompile(codeRef.current, run);
+      setStatus(succeeded ? "success" : "error");
+    } catch (error) {
+      console.error("Arduino compilation failed:", error);
       setStatus("error");
-      toast.error(
-        `❌ Compilation failed! Found ${errors.filter((e) => e.type === "error").length} error(s)`,
-      );
-      return;
-    }
-
-    // Call the real compiler via onCompile callback
-    if (onCompile) {
-      console.log('📤 Calling onCompile to trigger Arduino CLI compilation...');
-      try {
-        // onCompile is async in SimulationCanvas, so we await it
-        await onCompile(code);
-
-        // Set success after compilation
-        setStatus("success");
-        if (hasWarnings) {
-          toast.warning(
-            `⚠️ Uploaded with ${errors.filter((e) => e.type === "warning").length} warning(s)`,
-          );
-        } else {
-          toast.success("✅ Code uploaded and running!");
-        }
-      } catch (error) {
-        console.error('❌ Upload failed:', error);
-        setStatus("error");
-        toast.error("❌ Upload failed! Check console for details.");
-      }
-    } else {
-      // Fallback if no onCompile provided
-      setStatus("success");
-      toast.success("✅ Code validated successfully!");
     }
   };
+
+  const handleCompile = () => compileSketch(false);
+  const handleUpload = () => compileSketch(true);
+
+  useEffect(() => {
+    if (runRequestId > 0) void compileSketch(true);
+  }, [runRequestId]);
 
   const handleCopy = () => {
     navigator.clipboard.writeText(code);
@@ -446,218 +118,192 @@ void loop() {
   };
 
   const handleReset = () => {
-    setCode(`void setup() {
-  // Initialize serial communication
-  Serial.begin(9600);
-
-  // Set pin 9 as output (built-in LED)
-  pinMode(9, OUTPUT);
-
-  Serial.println("Arduino is ready!");
-}
-
-void loop() {
-  // Blink the LED
-  digitalWrite(9, HIGH);
-  delay(1000);
-  digitalWrite(9, LOW);
-  delay(1000);
-
-  Serial.println("LED blinked!");
-}`);
+    const resetCode = createStarterSketch(starterPin);
+    setCode(resetCode);
+    codeRef.current = resetCode;
+    onCodeChange?.(resetCode);
     setStatus("idle");
-    setSyntaxErrors([]);
   };
+  const compilerDiagnostics = compilerOutput.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const lineCount = code.split("\n").length;
+  const isEsp32Target = boardName === "ESP32 DevKit V1";
 
   return (
-    <Card className="fixed right-0 top-0 h-full w-[500px] bg-card border-l shadow-lg z-40">
-      {/* Header */}
-      <div className="p-4 border-b flex items-center justify-between bg-muted/50">
-        <div className="flex items-center gap-2">
-          <FileCode className="h-5 w-5 text-primary" />
-          <h2 className="text-lg font-semibold">Arduino IDE</h2>
+    <Card className="flex h-full min-h-0 w-full flex-col overflow-hidden rounded-none border-0 bg-card shadow-none">
+      <header className="flex shrink-0 items-center justify-between border-b px-4 py-3">
+        <div className="flex min-w-0 items-center gap-3">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
+            <FileCode className="h-5 w-5" />
+          </div>
+          <div className="min-w-0">
+            <h2 className="truncate text-sm font-semibold">Arduino IDE</h2>
+            <p className="text-xs text-muted-foreground">{boardName} target</p>
+          </div>
         </div>
-        <Button variant="ghost" size="icon" onClick={onClose}>
+        <Button variant="ghost" size="icon" onClick={onClose} aria-label="Close code editor" title="Close editor" className="shrink-0 rounded-lg">
           <X className="h-4 w-4" />
         </Button>
-      </div>
+      </header>
 
-      {/* Toolbar */}
-      <div className="p-3 border-b flex items-center gap-2 bg-muted/30">
+      <div role="toolbar" aria-label="Sketch build actions" className="flex shrink-0 items-center gap-2 border-b bg-muted/20 px-3 py-3">
         <Button
+          type="button"
           size="sm"
+          variant="outline"
           onClick={handleCompile}
           disabled={status === "compiling"}
-          className="flex-1"
+          className="min-w-0 flex-1"
         >
-          {status === "compiling" ? (
-            <RotateCw className="h-4 w-4 mr-2 animate-spin" />
-          ) : (
-            <CheckCircle className="h-4 w-4 mr-2" />
-          )}
-          Compile
+          {status === "compiling" ? <RotateCw className="h-4 w-4 animate-spin" /> : <CheckCircle className="h-4 w-4" />}
+          <span>Compile</span>
         </Button>
-
         <Button
+          type="button"
           size="sm"
           onClick={handleUpload}
           disabled={status === "compiling"}
-          variant="default"
-          className="flex-1 bg-green-600 hover:bg-green-700"
-          title="Compile with Arduino CLI and upload to simulator"
+          className="min-w-0 flex-[1.25] bg-green-600 hover:bg-green-700"
+          title={isStm32Target ? "Compile STM32 firmware, then run the supported sketch subset in our source-level circuit runtime. The ARM binary is not executed." : isEsp32Target ? "Compile this ESP32 sketch and run its supported code in the built-in runtime" : "Compile and run this sketch in the simulator"}
         >
-          <Play className="h-4 w-4 mr-2" />
-          Upload & Run
+          <Play className="h-4 w-4" />
+          <span className="truncate">{isStm32Target ? "Build & Simulate" : isEsp32Target ? "Build & Simulate" : "Upload & Run"}</span>
         </Button>
-
-        <Button size="sm" variant="outline" onClick={handleCopy}>
+        <Button type="button" size="icon" variant="outline" onClick={handleCopy} aria-label="Copy sketch" title="Copy sketch" className="h-9 w-9 shrink-0">
           <Copy className="h-4 w-4" />
         </Button>
-
-        <Button size="sm" variant="outline" onClick={handleDownload}>
+        <Button type="button" size="icon" variant="outline" onClick={handleDownload} aria-label="Download sketch" title="Download .ino file" className="h-9 w-9 shrink-0">
           <Download className="h-4 w-4" />
         </Button>
-
-        <Button size="sm" variant="ghost" onClick={handleReset}>
+        <Button type="button" size="icon" variant="ghost" onClick={handleReset} aria-label="Reset sketch" title="Reset sketch" className="h-9 w-9 shrink-0">
           <RotateCw className="h-4 w-4" />
         </Button>
       </div>
 
-      {/* Status Bar */}
       {status !== "idle" && (
         <div
-          className={`px-4 py-2 flex items-center gap-2 ${status === "success"
-            ? "bg-green-500/10 text-green-600"
+          role={status === "error" ? "alert" : "status"}
+          aria-live="polite"
+          className={`flex shrink-0 items-start gap-3 border-b px-4 py-3 ${status === "success"
+            ? "bg-green-500/10 text-green-700"
             : status === "error"
-              ? "bg-red-500/10 text-red-600"
-              : "bg-blue-500/10 text-blue-600"
+              ? "bg-red-500/10 text-red-700"
+              : "bg-blue-500/10 text-blue-700"
             }`}
         >
-          {status === "compiling" && (
-            <>
-              <RotateCw className="h-4 w-4 animate-spin" />
-              <span className="text-sm">Compiling Arduino code...</span>
-            </>
-          )}
-          {status === "success" && (
-            <>
-              <CheckCircle className="h-4 w-4" />
-              <span className="text-sm">Ready to upload!</span>
-            </>
-          )}
-          {status === "error" && (
-            <>
-              <AlertCircle className="h-4 w-4" />
-              <span className="text-sm">Compilation failed</span>
-            </>
-          )}
+          {status === "compiling" ? <RotateCw className="mt-0.5 h-4 w-4 shrink-0 animate-spin" /> :
+            status === "success" ? <CheckCircle className="mt-0.5 h-4 w-4 shrink-0" /> :
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />}
+          <div className="min-w-0">
+            <p className="text-sm font-semibold">
+              {status === "compiling"
+                ? isEsp32Target && lastActionWasRun ? "Building and simulating ESP32" : `Building for ${boardName}`
+                : status === "success"
+                  ? (isEsp32Target ? lastActionWasRun ? "ESP32 sketch runtime started" : "ESP32 firmware built" : "Build succeeded")
+                  : isEsp32Target && lastActionWasRun ? "ESP32 simulation could not start" : "Build failed"}
+            </p>
+            <p className="mt-0.5 text-xs opacity-80">
+              {status === "compiling"
+                ? isEsp32Target
+                  ? "Arduino CLI compiles the sketch; the built-in runtime then runs its supported GPIO, delay, and Serial code. The compiled Xtensa firmware is not executed yet."
+                  : `Sending sketch to the ${boardName} compiler…`
+                : status === "success"
+                  ? compilerOutput || (isEsp32Target ? "ESP32 firmware compiled successfully." : "The sketch compiled successfully.")
+                  : compilerOutput
+                    ? "Review the compiler diagnostics below."
+                    : "The compiler could not provide diagnostics."}
+            </p>
+          </div>
         </div>
       )}
 
-      {/* Errors and Warnings */}
-      {syntaxErrors.length > 0 && (
-        <div className="px-4 py-2 bg-red-500/10 border-b max-h-40 overflow-y-auto">
-          <h4 className="text-sm font-semibold mb-2 text-red-700">
-            Problems ({syntaxErrors.filter((e) => e.type === "error").length}{" "}
-            errors, {syntaxErrors.filter((e) => e.type === "warning").length}{" "}
-            warnings)
-          </h4>
-          {syntaxErrors.map((error, index) => (
-            <div
-              key={index}
-              className={`text-xs mb-1 flex items-start gap-2 ${error.type === "error" ? "text-red-600" : "text-orange-600"
-                }`}
-            >
-              {error.type === "error" ? (
-                <AlertCircle className="h-3 w-3 mt-0.5 flex-shrink-0" />
-              ) : (
-                <AlertTriangle className="h-3 w-3 mt-0.5 flex-shrink-0" />
-              )}
-              <div>
-                <span className="font-mono">Line {error.line}:</span>{" "}
-                {error.message}
-              </div>
-            </div>
-          ))}
-        </div>
+      {status === "success" && simulationScreenshot && (
+        <figure className="shrink-0 border-b bg-muted/20 p-3">
+          <figcaption className="mb-2 text-xs font-medium text-muted-foreground">Simulation snapshot</figcaption>
+          <img src={simulationScreenshot} alt="Circuit simulation output" className="max-h-52 w-full rounded-md border bg-white object-contain" />
+        </figure>
       )}
 
-      {/* Code Editor */}
-      <div className="p-4 h-[calc(100vh-240px)] overflow-hidden">
-        <div className="relative h-full">
-          <Textarea
-            value={code}
-            onChange={(e) => {
-              setCode(e.target.value);
-              if (onCodeChange) {
-                onCodeChange(e.target.value);
-              }
-              // Clear errors when code changes
-              if (syntaxErrors.length > 0) {
-                setSyntaxErrors([]);
-                setStatus("idle");
-              }
-            }}
-            placeholder="Write your Arduino code here..."
-            className="w-full h-full font-mono text-sm resize-none bg-background"
-            spellCheck={false}
-          />
-
-          {/* Line numbers overlay */}
-          <div className="absolute left-2 top-2 text-xs text-muted-foreground font-mono pointer-events-none select-none">
-            {code.split("\n").map((_, index) => (
-              <div key={index} className="h-[20px] leading-[20px]">
-                {index + 1}
+      {status === "error" && compilerOutput && (
+        <section aria-label="Compiler output" className="max-h-40 shrink-0 overflow-y-auto border-b bg-red-500/5 px-4 py-3">
+          <div className="mb-2 flex items-center gap-2 text-xs font-semibold text-foreground">
+            <AlertCircle className="h-4 w-4 text-destructive" />
+            <span>{isEsp32Target && lastActionWasRun ? "Simulation details" : "Compiler diagnostics"}</span>
+            <span className="ml-auto font-normal text-muted-foreground">
+              {compilerDiagnostics.length} {compilerDiagnostics.length === 1 ? "error" : "errors"}
+            </span>
+          </div>
+          <div className="space-y-2">
+            {compilerDiagnostics.map((diagnostic, index) => (
+              <div key={`${index}-${diagnostic}`} className="flex items-start gap-2 rounded-lg border bg-card px-3 py-2">
+                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-destructive" />
+                <p className="min-w-0 break-words font-mono text-[11px] leading-5 text-foreground">{diagnostic}</p>
               </div>
             ))}
           </div>
-        </div>
-      </div>
+        </section>
+      )}
 
-      {/* Code Helpers */}
-      <div className="p-4 bg-muted/50">
-        <div className="p-3 bg-background/50 rounded-lg">
-          <p className="text-xs font-semibold mb-2">Arduino Functions:</p>
-          <ul className="text-xs space-y-1 text-muted-foreground">
-            <li>
-              • <code className="bg-muted px-1 rounded">void setup()</code> -
-              Runs once at startup
-            </li>
-            <li>
-              • <code className="bg-muted px-1 rounded">void loop()</code> -
-              Runs continuously
-            </li>
-            <li>
-              •{" "}
-              <code className="bg-muted px-1 rounded">pinMode(pin, mode)</code>{" "}
-              - Set pin as INPUT/OUTPUT
-            </li>
-            <li>
-              •{" "}
-              <code className="bg-muted px-1 rounded">
-                digitalWrite(pin, value)
-              </code>{" "}
-              - Set digital pin HIGH/LOW
-            </li>
-            <li>
-              •{" "}
-              <code className="bg-muted px-1 rounded">
-                analogWrite(pin, value)
-              </code>{" "}
-              - PWM output (0-255)
-            </li>
-            <li>
-              •{" "}
-              <code className="bg-muted px-1 rounded">delay(milliseconds)</code>{" "}
-              - Wait/pause execution
-            </li>
-            <li>
-              • PWM pins: <strong>3, 5, 6, 9, 10, 11</strong> | Digital pins:{" "}
-              <strong>0-13</strong>
-            </li>
-          </ul>
+      <section aria-label="Sketch editor" className="flex min-h-0 flex-1 flex-col p-3">
+        <div className="mb-2 flex shrink-0 items-center justify-between px-1">
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-semibold text-foreground">Sketch</span>
+            <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">.ino</span>
+          </div>
+          <span className="text-xs text-muted-foreground">{lineCount} lines</span>
         </div>
-      </div>
+
+        <div className="flex min-h-0 flex-1 overflow-hidden rounded-xl border bg-background shadow-sm">
+          <div aria-hidden="true" className="w-10 shrink-0 overflow-hidden border-r bg-muted/30 pt-2 text-right font-mono text-xs leading-5 text-muted-foreground">
+            <div style={{ transform: `translateY(-${editorScrollTop}px)` }}>
+              {Array.from({ length: lineCount }, (_, index) => (
+                <div key={index} className="h-5 pr-2 leading-5">{index + 1}</div>
+              ))}
+            </div>
+          </div>
+          <Textarea
+            value={code}
+            onChange={(event) => {
+              const nextCode = event.target.value;
+              codeRef.current = nextCode;
+              setCode(nextCode);
+              onCodeChange?.(nextCode);
+              setStatus("idle");
+            }}
+            onScroll={(event) => setEditorScrollTop(event.currentTarget.scrollTop)}
+            placeholder="Write your Arduino sketch here…"
+            aria-label="Arduino sketch editor"
+            className="h-full min-h-0 min-w-0 flex-1 resize-none rounded-none border-0 bg-transparent px-3 py-2 font-mono text-[13px] leading-5 shadow-none focus-visible:ring-0 focus-visible:ring-offset-0"
+            spellCheck={false}
+            wrap="off"
+          />
+        </div>
+      </section>
+
+      <details className="shrink-0 border-t bg-muted/20 px-4 py-2">
+        <summary className="cursor-pointer list-none text-xs font-semibold text-foreground marker:hidden">
+          {isEsp32Target ? "ESP32 quick reference" : "Arduino quick reference"}
+          <span className="ml-2 font-normal text-muted-foreground">{isEsp32Target ? "GPIO notes" : "Common functions"}</span>
+        </summary>
+        <ul className="mt-3 grid max-h-36 gap-2 overflow-y-auto pb-2 text-xs text-muted-foreground">
+          {isEsp32Target ? (
+            <>
+              <li>Use GPIO numbers in code, such as <code className="rounded bg-background px-1.5 py-0.5 text-foreground">pinMode(23, OUTPUT)</code>.</li>
+              <li>GPIO 34–39 are input-only; use another GPIO for outputs.</li>
+              <li>ESP32 pins use 3.3 V logic. Do not connect 5 V signals directly.</li>
+              <li>GPIO 6–11 are normally reserved for the onboard flash.</li>
+            </>
+          ) : (
+            <>
+              <li><code className="rounded bg-background px-1.5 py-0.5 text-foreground">setup()</code> runs once when the board starts.</li>
+              <li><code className="rounded bg-background px-1.5 py-0.5 text-foreground">loop()</code> repeats while the program runs.</li>
+              <li><code className="rounded bg-background px-1.5 py-0.5 text-foreground">pinMode(pin, mode)</code> configures a pin.</li>
+              <li><code className="rounded bg-background px-1.5 py-0.5 text-foreground">digitalWrite(pin, value)</code> sets a digital output.</li>
+              <li><code className="rounded bg-background px-1.5 py-0.5 text-foreground">analogWrite(pin, value)</code> sets a PWM output.</li>
+              <li><code className="rounded bg-background px-1.5 py-0.5 text-foreground">delay(milliseconds)</code> pauses the program.</li>
+            </>
+          )}
+        </ul>
+      </details>
     </Card>
   );
 };

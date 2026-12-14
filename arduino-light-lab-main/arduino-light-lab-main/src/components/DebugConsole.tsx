@@ -5,7 +5,7 @@ import { Button } from './ui/button';
 export interface DebugLog {
     id: string;
     timestamp: number;
-    type: 'info' | 'sensor' | 'serial' | 'error';
+    type: 'info' | 'sensor' | 'serial' | 'error' | 'warning' | 'success';
     message: string;
     value?: number;
 }
@@ -79,6 +79,8 @@ export const DebugConsole: React.FC<DebugConsoleProps> = ({
             case 'sensor': return 'text-green-400';
             case 'serial': return 'text-gray-200';
             case 'error': return 'text-red-400';
+            case 'warning': return 'text-amber-300';
+            case 'success': return 'text-emerald-400';
             default: return 'text-gray-200';
         }
     };
@@ -89,6 +91,8 @@ export const DebugConsole: React.FC<DebugConsoleProps> = ({
             case 'sensor': return '📡';
             case 'serial': return '📝';
             case 'error': return '❌';
+            case 'warning': return '⚠️';
+            case 'success': return '✅';
             default: return '•';
         }
     };
